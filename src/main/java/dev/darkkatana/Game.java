@@ -149,7 +149,7 @@ final class Game {
         if (katana) {
             if (s.windupTicks > 0 || s.cooldowns[CD_SLASH] > 0) return;
             s.windupTicks = 20;
-            s.cooldowns[CD_SLASH] = cooldown(s, CD_SLASH) + 35;
+            s.cooldowns[CD_SLASH] = Math.round(42 * s.cooldownScale);
             pose(p, 3, 20);
             sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, 0.7f);
         } else {
@@ -237,7 +237,7 @@ final class Game {
             if (s.comboWindow > 0 && --s.comboWindow == 0) s.comboStep = 0;
             if (s.ultimateCooldown > 0) s.ultimateCooldown--;
 
-            if (s.coinCharges < 3 && ++s.coinRechargeTicks >= 100) {
+            if (s.coinCharges < 3 && ++s.coinRechargeTicks >= Math.max(1, Math.round(100 * s.cooldownScale))) {
                 s.coinCharges++;
                 s.coinRechargeTicks = 0;
             }
