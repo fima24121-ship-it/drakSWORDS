@@ -1,0 +1,2 @@
+{ "required": true, "package": "dev.darkkatana.mixin", "compatibilityLevel": "JAVA_17",
+  "client": ["PoseMixin", "LeanMixin", "CameraMixin", "CrosshairMixin"], "injectors": { "defaultRequire": 1 } }

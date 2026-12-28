@@ -1,0 +1,4 @@
+{ "schemaVersion": 1, "id": "darkkatana", "version": "${version}", "name": "Katana of Darkness", "environment": "*",
+  "entrypoints": { "main": ["dev.darkkatana.DarkKatana"], "client": ["dev.darkkatana.DarkKatanaClient"] },
+  "mixins": ["darkkatana.mixins.json"],
+  "depends": { "fabricloader": ">=0.14.0", "fabric": "*", "minecraft": "1.18.2", "java": ">=17" } }
