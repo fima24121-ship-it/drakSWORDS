@@ -258,7 +258,7 @@ final class Game {
     private static void tickShadow(ServerPlayerEntity p, State s) {
         if (s.lungeCooldown > 0) s.lungeCooldown--;
         int pressed = s.movementBits & ~s.previousBits;
-        if (pressed != 0 && s.lungeCooldown == 0 && !s.shadowRun) {
+        if (pressed != 0 && s.lungeCooldown == 0) {
             Vec3d dir = movementDirection(p, s.movementBits);
             Vec3d from = p.getPos();
             Vec3d to = safeDestination(p, from, dir, 1.0);
@@ -279,6 +279,7 @@ final class Game {
         if (++s.missingInputTicks > 8) s.movementBits = 0;
 
         if (s.shadowRun) {
+            p.addStatusEffect(new StatusEffectInstance(StatusEffects.INVISIBILITY, 5, 0, false, false));
             p.fallDistance = 0;
             p.setVelocity(p.getVelocity().multiply(1.0, 0.0, 1.0));
             p.velocityModified = true;
@@ -317,7 +318,8 @@ final class Game {
             speed.addTemporaryModifier(new EntityAttributeModifier(SHADOW_SPEED, "darkness shadow sprint",
                     1.0, EntityAttributeModifier.Operation.MULTIPLY_TOTAL));
         }
-        p.addStatusEffect(new StatusEffectInstance(StatusEffects.INVISIBILITY, 40, 0, false, false));
+        p.setInvulnerable(true);
+        p.addStatusEffect(new StatusEffectInstance(StatusEffects.INVISIBILITY, 5, 0, false, false));
         sound(p, SoundEvents.ENTITY_ENDERMAN_TELEPORT, 1.4f);
     }
 
@@ -328,6 +330,7 @@ final class Game {
         EntityAttributeInstance speed = p.getAttributeInstance(EntityAttributes.GENERIC_MOVEMENT_SPEED);
         if (speed != null) speed.removeModifier(SHADOW_SPEED);
         p.removeStatusEffect(StatusEffects.INVISIBILITY);
+        if (!p.isCreative()) p.setInvulnerable(false);
         if (finalLunge && p.isAlive()) {
             Vec3d from = p.getPos();
             Vec3d to = safeDestination(p, from, s.lastLungeDirection, 1.0);
@@ -718,7 +721,8 @@ final class Game {
     private static void syncHud(ServerPlayerEntity p, State s) {
         if (p.age % 4 != 0) return;
         PacketByteBuf buf = packet(1);
-        for (int cooldown : s.cooldowns) buf.writeInt(cooldown);
+        for (int i = 0; i < 3; i++) buf.writeInt(s.cooldowns[i]);
+        buf.writeInt(s.coinCharges);
         ServerPlayNetworking.send(p, DarkKatana.FX, buf);
     }
 
