@@ -146,6 +146,11 @@ public final class Fx {
                     r.pos = t.pts.get(i);
                     RINGS.add(r);
                 }
+                if (!t.pts.isEmpty()) { // final sound wave at the end of the shot/ricochet beam
+                    Ring impact = new Ring();
+                    impact.pos = t.pts.get(t.pts.size() - 1);
+                    RINGS.add(impact);
+                }
                 if (t.pts.size() >= 2) {
                     Flash f = new Flash();
                     f.pos = t.pts.get(0);
