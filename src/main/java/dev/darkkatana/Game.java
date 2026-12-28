@@ -13,8 +13,6 @@ import net.minecraft.entity.attribute.EntityAttributes;
 import net.minecraft.entity.damage.DamageSource;
 import net.minecraft.entity.effect.StatusEffectInstance;
 import net.minecraft.entity.effect.StatusEffects;
-import net.minecraft.item.ItemStack;
-import net.minecraft.particle.ParticleTypes;
 import net.minecraft.network.PacketByteBuf;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.network.ServerPlayerEntity;
@@ -30,666 +28,743 @@ import net.minecraft.util.math.Vec3d;
 
 import java.util.*;
 
-/** All server logic. Balanced for a 2000 HP target: a patient fight of a few minutes. */
+/**
+ * Katana of Darkness V2 combat engine.
+ *
+ * Server-authoritative state machine. Client code is only responsible for input,
+ * rendering and animation; damage, movement abilities and projectile collisions
+ * are resolved here. Packet ids intentionally match Fx so this engine can be
+ * introduced without making visual effects depend on server internals.
+ */
 final class Game {
-    static final int F = 0, X = 1, COIN = 2, SHOT = 3, SLASH = 4;
-    /** Cooldowns in ticks: dash slash, orbs, coin toss, shot, melee. */
-    static final int[] CD = {120, 300, 10, 20, 7};
-    static final float SLASH_DMG = 12, SHOT_DMG = 6, DASH_DMG = 20, ORB_TOUCH = 3, ORB_BLAST = 30, RICO_DMG = 25;
-    private static final UUID SPEED = UUID.fromString("5b1f0c3e-2a77-4f43-9d7e-61c0a1f6b9d2");
+    private static final int SHADOW = 0, SKILL = 1, ORBS = 2, TOGGLE = 3, PRIMARY = 4, INPUT = 5;
+    private static final int GUN_F = 6, ULTIMATE = 7;
+    private static final int CD_SLASH = 0, CD_ORBS = 1, CD_COINS = 2, CD_SHOT = 3;
+    private static final int[] BASE_CD = {7, 240, 100, 20};
+    private static final float MELEE_DAMAGE = 11f, DASH_DAMAGE = 18f, SHOT_DAMAGE = 5f;
+    private static final float ORB_TOUCH_DAMAGE = 3f, ORB_BLAST_DAMAGE = 24f;
+    private static final UUID SHADOW_SPEED = UUID.fromString("5b1f0c3e-2a77-4f43-9d7e-61c0a1f6b9d2");
     private static final Random RANDOM = new Random();
-    private static final Map<UUID, S> STATES = new HashMap<>();
+    private static final Map<UUID, State> STATES = new HashMap<>();
+    private static int nextVisualId = 1;
 
-    static class Orb {
-        double angle, dist;
+    private static final class Orb {
+        final int id = nextVisualId++;
+        double angle;
+        Vec3d position = Vec3d.ZERO;
+        Vec3d direction = Vec3d.ZERO;
+        double travelled;
         boolean launched;
-        Vec3d pos = Vec3d.ZERO, dir = Vec3d.ZERO;
-        int id, life = 400;
+        int life = 600;
     }
 
-    static class Coin {
-        int id = nextId++;
-        Vec3d pos, vel;
+    private static final class Coin {
+        final int id = nextVisualId++;
+        Vec3d position;
+        Vec3d velocity;
         boolean landed;
-        int fade;
+        int age;
     }
 
-    static class S {
-        boolean shadow, running, orbsSent, coinsSent;
-        int runTicks, dashCd, bits, prevBits, idle, windup, post, ultimateCd, lastFlags = -1;
-        float dmg = 1, cdScale = 1;
-        int coinCharges = 9, coinRecharge, combo, comboTimer;
-        final int[] cd = new int[5];
-        Vec3d lastDir = new Vec3d(0, 0, 1);
+    private static final class State {
+        boolean shadowMode, shadowRun, orbPacketSent, coinPacketSent;
+        int movementBits, previousBits, missingInputTicks, runChargeTicks, lungeCooldown;
+        int windupTicks, recoveryTicks, comboStep, comboWindow, ultimateCooldown;
+        int coinCharges = 3, coinRechargeTicks;
+        float damageScale = 1f, cooldownScale = 1f;
+        final int[] cooldowns = new int[4];
         final List<Orb> orbs = new ArrayList<>();
         final List<Coin> coins = new ArrayList<>();
-        final Map<Integer, Integer> touch = new HashMap<>();
+        final Map<Integer, Integer> touchCooldown = new HashMap<>();
+        Vec3d lastLungeDirection = new Vec3d(0, 0, 1);
     }
 
-    private static int nextId;
-
-    private static S st(ServerPlayerEntity p) {
-        return STATES.computeIfAbsent(p.getUuid(), id -> new S());
+    private static State state(ServerPlayerEntity player) {
+        return STATES.computeIfAbsent(player.getUuid(), id -> new State());
     }
 
-    static void configure(ServerPlayerEntity p, float damage, float cooldown) {
-        S s = st(p);
-        s.dmg = damage;
-        s.cdScale = cooldown;
+    static void configure(ServerPlayerEntity player, float damage, float cooldown) {
+        State s = state(player);
+        s.damageScale = damage;
+        s.cooldownScale = cooldown;
     }
 
-    static void leave(ServerPlayerEntity p) {
-        S s = STATES.remove(p.getUuid());
-        if (s != null) stopRun(p, s, false);
+    static void leave(ServerPlayerEntity player) {
+        State s = STATES.remove(player.getUuid());
+        if (s != null) restoreShadowRun(player, s, false);
     }
 
     static void stop() {
         STATES.clear();
     }
 
-    private static int cd(S s, int index) {
-        return (int) (CD[index] * s.cdScale);
-    }
+    static void act(ServerPlayerEntity player, int action, int argument) {
+        if (!player.isAlive() || player.isSpectator()
+                || !player.getMainHandStack().isOf(DarkKatana.KATANA)) return;
+        State s = state(player);
+        boolean katana = DarkKatana.katanaMode(player.getMainHandStack());
 
-    static void act(ServerPlayerEntity p, int action, int arg) {
-        if (!p.isAlive() || p.isSpectator() || !p.getMainHandStack().isOf(DarkKatana.KATANA)) return;
-        S s = st(p);
-        ItemStack stack = p.getMainHandStack();
-        boolean kat = DarkKatana.katanaMode(stack);
         switch (action) {
-            case 0 -> { // Z: shadow mode
-                if (!kat) { say(p, "Режим катаны: ПКМ"); return; }
-                s.shadow = !s.shadow;
-                if (!s.shadow) { stopRun(p, s, false); s.bits = 0; }
-                sound(p, SoundEvents.ENTITY_ENDERMAN_TELEPORT, 0.6f);
+            case SHADOW -> toggleShadow(player, s, katana);
+            case SKILL -> useF(player, s, katana);
+            case ORBS -> summonOrbs(player, s, katana);
+            case TOGGLE -> toggleWeaponMode(player, s, katana);
+            case PRIMARY -> primary(player, s, katana);
+            case INPUT -> updateMovementInput(s, argument);
+            case GUN_F -> {
+                if (katana) useShadowBurst(player, s);
+                else tossCoins(player, s);
             }
-            case 1 -> { // F
-                if (s.cd[kat ? F : COIN] > 0) { say(p, "Перезарядка: " + (s.cd[kat ? F : COIN] / 20 + 1) + "с"); return; }
-                if (kat) {
-                    if (s.windup > 0) return;
-                    s.windup = 20;
-                    s.cd[F] = cd(s, F);
-                } else {
-                    if (s.coinCharges <= 0) { say(p, "Нет зарядов монет"); return; }
-                    s.coinCharges--;
-                    toss(p, s);
-                    s.cd[COIN] = cd(s, COIN);
-                }
-            }
-            case 2 -> { // X: three orbs
-                if (!kat) { say(p, "Режим катаны: ПКМ"); return; }
-                if (s.cd[X] > 0) { say(p, "Перезарядка: " + (s.cd[X] / 20 + 1) + "с"); return; }
-                s.cd[X] = cd(s, X);
-                s.orbs.clear();
-                for (int i = 0; i < 3; i++) {
-                    Orb o = new Orb();
-                    o.id = nextId++;
-                    o.angle = i * Math.PI * 2 / 3;
-                    s.orbs.add(o);
-                }
-                sound(p, SoundEvents.BLOCK_BEACON_ACTIVATE, 0.5f);
-            }
-            case 3 -> { // RMB: switch mode
-                stack.getOrCreateNbt().putBoolean("katana", !kat);
-                if (kat) { s.shadow = false; stopRun(p, s, false); s.bits = 0; s.orbs.clear(); }
-                sound(p, SoundEvents.BLOCK_IRON_TRAPDOOR_CLOSE, 1.4f);
-            }
-            case 4 -> {
-                if (kat) {
-                    if (!launchOrb(p, s)) slash(p, s);
-                } else shoot(p, s);
-            }
-            case 5 -> { s.bits = arg; s.idle = 0; }
-            case 6 -> { // G: shadow siphon, drains nearby enemies and heals the wielder
-                if (!kat || s.cd[SLASH] > 0) { say(p, "Навык доступен в режиме катаны"); return; }
-                s.cd[SLASH] = (int) (160 * s.cdScale);
-                ServerWorld w = (ServerWorld) p.world;
-                for (Entity e : w.getOtherEntities(p, p.getBoundingBox().expand(30), Game::living)) {
-                    if (e instanceof LivingEntity le && le != p) {
-                        le.addStatusEffect(new StatusEffectInstance(StatusEffects.WITHER, 200, 1, false, true));
-                        hit(p, s, e, 8);
-                        w.spawnParticles(ParticleTypes.SOUL_FIRE_FLAME, e.getX(), e.getBodyY(0.5), e.getZ(), 10, .35, .45, .35, .03);
-                    }
-                }
-                p.heal(6);
-                w.spawnParticles(ParticleTypes.SOUL, p.getX(), p.getBodyY(.5), p.getZ(), 40, 2, 1, 2, .08);
-                sound(p, SoundEvents.ENTITY_WITHER_AMBIENT, .7f);
-            }
-            case 7 -> { // held X ultimate: gather black energy, then detonate a dark rift
-                if (!kat || s.ultimateCd > 0) { say(p, "Ульта на перезарядке"); return; }
-                s.ultimateCd = (int) (600 * s.cdScale);
-                ultimate(p, s);
-            }
+            case ULTIMATE -> useUltimate(player, s, katana);
             default -> { }
         }
     }
 
-    private static void hit(ServerPlayerEntity p, S s, Entity e, float base) {
-        e.timeUntilRegen = 0;
-        e.damage(DamageSource.player(p), base * s.dmg);
+    private static int cooldown(State s, int index) {
+        return Math.max(0, Math.round(BASE_CD[index] * s.cooldownScale));
     }
 
-    private static boolean living(Entity e) {
-        return e instanceof LivingEntity && e.isAlive();
+    private static void toggleShadow(ServerPlayerEntity p, State s, boolean katana) {
+        if (!katana) { message(p, "Переключись в режим катаны"); return; }
+        s.shadowMode = !s.shadowMode;
+        if (!s.shadowMode) {
+            restoreShadowRun(p, s, false);
+            s.movementBits = s.previousBits = 0;
+        }
+        sound(p, SoundEvents.ENTITY_ENDERMAN_TELEPORT, 0.75f);
     }
 
-    // ---------------------------------------------------------------- tick
+    private static void toggleWeaponMode(ServerPlayerEntity p, State s, boolean katana) {
+        p.getMainHandStack().getOrCreateNbt().putBoolean("katana", !katana);
+        if (katana) {
+            s.shadowMode = false;
+            restoreShadowRun(p, s, false);
+            s.orbs.clear();
+            s.windupTicks = 0;
+        }
+        sound(p, SoundEvents.BLOCK_IRON_TRAPDOOR_CLOSE, 1.25f);
+    }
+
+    private static void useF(ServerPlayerEntity p, State s, boolean katana) {
+        if (katana) {
+            if (s.windupTicks > 0 || s.cooldowns[CD_SLASH] > 0) return;
+            s.windupTicks = 20;
+            s.cooldowns[CD_SLASH] = cooldown(s, CD_SLASH) + 35;
+            pose(p, 3, 20);
+            sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, 0.7f);
+        } else {
+            if (s.cooldowns[CD_COINS] > 0 || s.coinCharges <= 0) return;
+            s.coinCharges--;
+            s.cooldowns[CD_COINS] = cooldown(s, CD_COINS);
+            tossCoinTriple(p, s);
+        }
+    }
+
+    private static void summonOrbs(ServerPlayerEntity p, State s, boolean katana) {
+        if (!katana || s.cooldowns[CD_ORBS] > 0) return;
+        s.cooldowns[CD_ORBS] = cooldown(s, CD_ORBS);
+        s.orbs.clear();
+        for (int i = 0; i < 3; i++) {
+            Orb orb = new Orb();
+            orb.angle = Math.PI * 2 * i / 3;
+            s.orbs.add(orb);
+        }
+        sound(p, SoundEvents.BLOCK_BEACON_ACTIVATE, 0.65f);
+    }
+
+    private static void primary(ServerPlayerEntity p, State s, boolean katana) {
+        if (katana) {
+            if (launchOrb(p, s)) return;
+            melee(p, s);
+        } else {
+            shoot(p, s);
+        }
+    }
+
+    private static void updateMovementInput(State s, int bits) {
+        s.movementBits = bits & 15;
+        s.missingInputTicks = 0;
+    }
+
+    private static void useShadowBurst(ServerPlayerEntity p, State s) {
+        if (!s.shadowMode || s.shadowRun) return;
+        Vec3d direction = p.getRotationVector().normalize();
+        Vec3d from = p.getPos();
+        Vec3d to = safeDestination(p, from, direction, 1.0);
+        p.networkHandler.requestTeleport(to.x, to.y, to.z, p.getYaw(), p.getPitch());
+        p.velocityModified = true;
+        s.lastLungeDirection = direction;
+        sendLunge((ServerWorld) p.world, from, direction);
+        sound(p, SoundEvents.ENTITY_ENDERMAN_TELEPORT, 0.9f);
+    }
+
+    private static void useUltimate(ServerPlayerEntity p, State s, boolean katana) {
+        if (!katana || s.ultimateCooldown > 0) return;
+        s.ultimateCooldown = Math.round(600 * s.cooldownScale);
+        ServerWorld world = (ServerWorld) p.world;
+        Vec3d center = p.getPos().add(p.getRotationVector().multiply(7)).add(0, 1.5, 0);
+        world.playSound(null, center.x, center.y, center.z, SoundEvents.ENTITY_WITHER_SPAWN,
+                SoundCategory.PLAYERS, 1.4f, 0.65f);
+        for (Entity entity : world.getOtherEntities(p, new Box(center, center).expand(12), Game::isLiving)) {
+            if (entity instanceof LivingEntity living && living != p) {
+                double distance = entity.getPos().distanceTo(center);
+                damage(p, s, entity, (float) (36 * Math.max(0.25, 1 - distance / 15)));
+                living.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 60, 1, false, true));
+                Vec3d pull = center.subtract(entity.getPos()).normalize();
+                entity.addVelocity(pull.x * 0.65, 0.25, pull.z * 0.65);
+                entity.velocityModified = true;
+            }
+        }
+        world.spawnParticles(net.minecraft.particle.ParticleTypes.SOUL, center.x, center.y, center.z, 65, 3, 2, 3, 0.06);
+        world.spawnParticles(net.minecraft.particle.ParticleTypes.LARGE_SMOKE, center.x, center.y, center.z, 45, 2, 1.5, 2, 0.04);
+        world.spawnParticles(net.minecraft.particle.ParticleTypes.EXPLOSION, center.x, center.y, center.z, 1, 0, 0, 0, 0);
+    }
 
     static void tick(MinecraftServer server) {
-        for (ServerPlayerEntity p : server.getPlayerManager().getPlayerList()) {
-            S s = st(p);
-            for (int i = 0; i < s.cd.length; i++) if (s.cd[i] > 0) s.cd[i]--;
-            if (s.ultimateCd > 0) s.ultimateCd--;
-            boolean holding = p.isAlive() && p.getMainHandStack().isOf(DarkKatana.KATANA);
-            if (!holding && (s.shadow || s.running || s.windup > 0)) {
-                s.shadow = false;
-                s.windup = 0;
-                stopRun(p, s, false);
+        for (ServerPlayerEntity player : server.getPlayerManager().getPlayerList()) {
+            State s = state(player);
+            tickCooldowns(s);
+            boolean holding = player.isAlive() && player.getMainHandStack().isOf(DarkKatana.KATANA);
+            if (!holding) {
+                s.shadowMode = false;
+                s.windupTicks = 0;
+                restoreShadowRun(player, s, false);
+                continue;
             }
-            if (holding && s.windup > 0) {
-                p.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 3, 5, false, false));
-                if (--s.windup == 0) dashSlash(p, s);
+
+            if (s.windupTicks > 0 && --s.windupTicks == 0) dashSlash(player, s);
+            if (s.recoveryTicks > 0) s.recoveryTicks--;
+            if (s.comboWindow > 0 && --s.comboWindow == 0) s.comboStep = 0;
+            if (s.ultimateCooldown > 0) s.ultimateCooldown--;
+
+            if (s.coinCharges < 3 && ++s.coinRechargeTicks >= 100) {
+                s.coinCharges++;
+                s.coinRechargeTicks = 0;
             }
-            if (s.post > 0) s.post--;
-            if (s.comboTimer > 0 && --s.comboTimer == 0) s.combo = 0;
-            if (s.coinCharges < 9 && ++s.coinRecharge >= (int) (40 * s.cdScale)) { s.coinCharges++; s.coinRecharge = 0; }
-            if (s.shadow && holding) shadowTick(p, s);
-            orbsTick(p, s);
-            coinsTick(p, s);
-            int flags = (s.shadow ? 1 : 0) | (s.running ? 2 : 0) | (s.windup > 0 ? 4 : 0) | (s.post > 0 ? 8 : 0);
-            if (flags != s.lastFlags || p.age % 40 == 0) {
-                s.lastFlags = flags;
-                PacketByteBuf buf = pk(0);
-                buf.writeInt(p.getId());
-                buf.writeInt(flags);
-                send((ServerWorld) p.world, p.getPos(), buf, 128);
-            }
-            if (holding && p.age % 4 == 0) {
-                PacketByteBuf buf = pk(1);
-                for (int i = 0; i < 3; i++) buf.writeInt(s.cd[i]);
-                buf.writeInt(s.coinCharges);
-                ServerPlayNetworking.send(p, DarkKatana.FX, buf);
-            }
+            if (s.shadowMode) tickShadow(player, s);
+            tickOrbs(player, s);
+            tickCoins(player, s);
+            syncFlags(player, s);
+            syncHud(player, s);
         }
     }
 
-    // ---------------------------------------------------------------- shadow
-
-    private static Vec3d dirFromBits(ServerPlayerEntity p, int bits) {
-        Vec3d f = Vec3d.fromPolar(0, p.getYaw()), r = Vec3d.fromPolar(0, p.getYaw() + 90), v = Vec3d.ZERO;
-        if ((bits & 1) != 0) v = v.add(f);
-        if ((bits & 2) != 0) v = v.subtract(f);
-        if ((bits & 4) != 0) v = v.subtract(r);
-        if ((bits & 8) != 0) v = v.add(r);
-        return v.lengthSquared() < 0.01 ? f : v.normalize();
+    private static void tickCooldowns(State s) {
+        for (int i = 0; i < s.cooldowns.length; i++) if (s.cooldowns[i] > 0) s.cooldowns[i]--;
+        s.touchCooldown.replaceAll((id, ticks) -> ticks - 1);
+        s.touchCooldown.values().removeIf(ticks -> ticks <= 0);
     }
 
-    private static void lunge(ServerPlayerEntity p, S s, Vec3d dir, double power) {
-        s.lastDir = dir;
-        p.setVelocity(dir.x * power, 0.08, dir.z * power);
-        p.velocityModified = true;
-        PacketByteBuf buf = pk(2);
-        write(buf, p.getPos());
-        write(buf, dir);
-        send((ServerWorld) p.world, p.getPos(), buf, 96);
-    }
-
-    private static void shadowTick(ServerPlayerEntity p, S s) {
-        if (s.dashCd > 0) s.dashCd--;
-        int rising = s.bits & ~s.prevBits;
-        if (rising != 0 && s.dashCd == 0 && s.windup == 0) {
-            lunge(p, s, dirFromBits(p, s.bits), 0.55); // a short lunge, 1 block
-            s.dashCd = (int) (10 * s.cdScale);
+    private static void tickShadow(ServerPlayerEntity p, State s) {
+        if (s.lungeCooldown > 0) s.lungeCooldown--;
+        int pressed = s.movementBits & ~s.previousBits;
+        if (pressed != 0 && s.lungeCooldown == 0 && !s.shadowRun) {
+            Vec3d dir = movementDirection(p, s.movementBits);
+            Vec3d from = p.getPos();
+            Vec3d to = safeDestination(p, from, dir, 1.0);
+            p.networkHandler.requestTeleport(to.x, to.y, to.z, p.getYaw(), p.getPitch());
+            s.lastLungeDirection = dir;
+            s.lungeCooldown = 10;
+            sendLunge((ServerWorld) p.world, from, dir);
         }
-        if (s.bits != 0) {
-            s.runTicks++;
-            if (!s.running && s.runTicks >= 8) startRun(p, s);
+
+        if (s.movementBits != 0) {
+            s.runChargeTicks++;
+            if (!s.shadowRun && s.runChargeTicks >= 8) startShadowRun(p, s);
         } else {
-            if (s.running) stopRun(p, s, true);
-            s.runTicks = 0;
+            if (s.shadowRun) restoreShadowRun(p, s, true);
+            s.runChargeTicks = 0;
         }
-        s.prevBits = s.bits;
-        if (++s.idle > 6) s.bits = 0; // the client stopped reporting
-        if (s.running) {
+        s.previousBits = s.movementBits;
+        if (++s.missingInputTicks > 8) s.movementBits = 0;
+
+        if (s.shadowRun) {
             p.fallDistance = 0;
-            if (p.age % 2 == 0) clones(p);
+            p.setVelocity(p.getVelocity().multiply(1.0, 0.0, 1.0));
+            p.velocityModified = true;
+            if (p.age % 4 == 0) spawnShadowCopies(p);
         }
     }
 
-    private static void startRun(ServerPlayerEntity p, S s) {
-        s.running = true;
-        EntityAttributeInstance speed = p.getAttributeInstance(EntityAttributes.GENERIC_MOVEMENT_SPEED);
-        if (speed != null && speed.getModifier(SPEED) == null) {
-            speed.addTemporaryModifier(new EntityAttributeModifier(SPEED, "shadow run", 1.0,
-                EntityAttributeModifier.Operation.MULTIPLY_TOTAL)); // twice as fast
+    private static Vec3d movementDirection(ServerPlayerEntity p, int bits) {
+        Vec3d forward = Vec3d.fromPolar(0, p.getYaw());
+        Vec3d right = Vec3d.fromPolar(0, p.getYaw() + 90);
+        Vec3d direction = Vec3d.ZERO;
+        if ((bits & 1) != 0) direction = direction.add(forward);
+        if ((bits & 2) != 0) direction = direction.subtract(forward);
+        if ((bits & 4) != 0) direction = direction.subtract(right);
+        if ((bits & 8) != 0) direction = direction.add(right);
+        return direction.lengthSquared() < 0.001 ? forward : direction.normalize();
+    }
+
+    private static Vec3d safeDestination(ServerPlayerEntity p, Vec3d from, Vec3d direction, double distance) {
+        ServerWorld world = (ServerWorld) p.world;
+        Vec3d result = from;
+        for (double step = 0.2; step <= distance; step += 0.2) {
+            Vec3d candidate = from.add(direction.multiply(step));
+            BlockPos feet = new BlockPos(candidate.x, candidate.y, candidate.z);
+            if (!world.getBlockState(feet).getCollisionShape(world, feet).isEmpty()
+                    || !world.getBlockState(feet.up()).getCollisionShape(world, feet.up()).isEmpty()) break;
+            result = candidate;
         }
-        p.setInvulnerable(true);
-        sound(p, SoundEvents.ENTITY_ENDERMAN_TELEPORT, 1.5f);
+        return result;
     }
 
-    private static void stopRun(ServerPlayerEntity p, S s, boolean lunge) {
-        if (!s.running) return;
-        s.running = false;
-        s.runTicks = 0;
+    private static void startShadowRun(ServerPlayerEntity p, State s) {
+        s.shadowRun = true;
         EntityAttributeInstance speed = p.getAttributeInstance(EntityAttributes.GENERIC_MOVEMENT_SPEED);
-        if (speed != null) speed.removeModifier(SPEED);
-        if (!p.isCreative()) p.setInvulnerable(false);
-        if (lunge) lunge(p, s, s.lastDir, 0.55);
+        if (speed != null && speed.getModifier(SHADOW_SPEED) == null) {
+            speed.addTemporaryModifier(new EntityAttributeModifier(SHADOW_SPEED, "darkness shadow sprint",
+                    1.0, EntityAttributeModifier.Operation.MULTIPLY_TOTAL));
+        }
+        p.addStatusEffect(new StatusEffectInstance(StatusEffects.INVISIBILITY, 40, 0, false, false));
+        sound(p, SoundEvents.ENTITY_ENDERMAN_TELEPORT, 1.4f);
     }
 
-    private static void clones(ServerPlayerEntity p) {
-        PacketByteBuf buf = pk(3);
+    private static void restoreShadowRun(ServerPlayerEntity p, State s, boolean finalLunge) {
+        if (!s.shadowRun) return;
+        s.shadowRun = false;
+        s.runChargeTicks = 0;
+        EntityAttributeInstance speed = p.getAttributeInstance(EntityAttributes.GENERIC_MOVEMENT_SPEED);
+        if (speed != null) speed.removeModifier(SHADOW_SPEED);
+        p.removeStatusEffect(StatusEffects.INVISIBILITY);
+        if (finalLunge && p.isAlive()) {
+            Vec3d from = p.getPos();
+            Vec3d to = safeDestination(p, from, s.lastLungeDirection, 1.0);
+            p.networkHandler.requestTeleport(to.x, to.y, to.z, p.getYaw(), p.getPitch());
+            sendLunge((ServerWorld) p.world, from, s.lastLungeDirection);
+        }
+    }
+
+    private static void spawnShadowCopies(ServerPlayerEntity p) {
+        PacketByteBuf buf = packet(3);
         buf.writeInt(p.getId());
         buf.writeInt(3);
         for (int i = 0; i < 3; i++) {
-            double a = RANDOM.nextDouble() * Math.PI * 2, r = 2 + RANDOM.nextDouble() * 10;
-            write(buf, p.getPos().add(Math.cos(a) * r, 0, Math.sin(a) * r));
-            buf.writeFloat(RANDOM.nextFloat() * 360);
+            double angle = RANDOM.nextDouble() * Math.PI * 2;
+            double radius = 2 + RANDOM.nextDouble() * 10;
+            write(buf, p.getPos().add(Math.cos(angle) * radius, 0, Math.sin(angle) * radius));
+            buf.writeFloat(RANDOM.nextFloat() * 360f);
         }
         send((ServerWorld) p.world, p.getPos(), buf, 96);
     }
 
-    /** F in katana mode: after the wind-up, one long slash through everything ahead. */
-    private static void dashSlash(ServerPlayerEntity p, S s) {
-        ServerWorld w = (ServerWorld) p.world;
-        Vec3d dir = Vec3d.fromPolar(0, p.getYaw()), from = p.getPos();
-        double length = 0;
-        for (double d = 0.5; d <= 9; d += 0.5) {
-            Vec3d q = from.add(dir.multiply(d));
-            BlockPos feet = new BlockPos(q.x, q.y + 0.5, q.z), head = feet.up();
-            if (!w.getBlockState(feet).getCollisionShape(w, feet).isEmpty()
-                    || !w.getBlockState(head).getCollisionShape(w, head).isEmpty()) break;
-            length = d;
-        }
-        Vec3d to = from.add(dir.multiply(length));
-        for (Entity e : w.getOtherEntities(p, new Box(from, to).expand(2.5), Game::living)) {
-            Vec3d rel = e.getPos().subtract(from);
-            double along = MathClamp(rel.dotProduct(dir), 0, length);
-            if (rel.subtract(dir.multiply(along)).length() <= 2.3) hit(p, s, e, DASH_DMG);
+    private static void dashSlash(ServerPlayerEntity p, State s) {
+        ServerWorld world = (ServerWorld) p.world;
+        Vec3d direction = Vec3d.fromPolar(0, p.getYaw()).normalize();
+        Vec3d from = p.getPos();
+        Vec3d to = safeDestination(p, from, direction, 1.0);
+        for (Entity entity : world.getOtherEntities(p, new Box(from, to).expand(2.0), Game::isLiving)) {
+            Vec3d offset = entity.getBoundingBox().getCenter().subtract(from);
+            double forward = clamp(offset.dotProduct(direction), 0, 1.5);
+            if (offset.subtract(direction.multiply(forward)).length() <= 2.0) {
+                damage(p, s, entity, DASH_DAMAGE);
+                entity.addVelocity(direction.x * 0.55, 0.16, direction.z * 0.55);
+                entity.velocityModified = true;
+            }
         }
         p.networkHandler.requestTeleport(to.x, to.y, to.z, p.getYaw(), p.getPitch());
-        s.post = 15;
-        PacketByteBuf buf = pk(4);
-        write(buf, from);
-        write(buf, to);
-        send(w, from, buf, 96);
-        sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, 0.6f);
+        s.recoveryTicks = 12;
+        PacketByteBuf fx = packet(4);
+        write(fx, from.add(0, 1, 0));
+        write(fx, to.add(direction.multiply(1.5)).add(0, 1, 0));
+        send(world, from, fx, 96);
+        pose(p, 5, 12);
+        sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, 1.25f);
+        world.spawnParticles(net.minecraft.particle.ParticleTypes.SWEEP_ATTACK,
+                to.x, to.y + 1, to.z, 4, 0.4, 0.5, 0.4, 0);
+        world.spawnParticles(net.minecraft.particle.ParticleTypes.LARGE_SMOKE,
+                from.x, from.y + 1, from.z, 14, 0.6, 0.6, 0.6, 0.025);
     }
 
-    private static double MathClamp(double v, double lo, double hi) {
-        return Math.max(lo, Math.min(hi, v));
-    }
-
-    /** Left click in katana mode: a three hit combo (left, right, thrust) with a pause after it. */
-    private static void slash(ServerPlayerEntity p, S s) {
-        if (s.cd[SLASH] > 0) return;
-        int step = s.combo;
-        s.combo = (step + 1) % 3;
-        s.comboTimer = 20;
+    private static void melee(ServerPlayerEntity p, State s) {
+        if (s.cooldowns[CD_SLASH] > 0 || s.recoveryTicks > 0) return;
+        int step = s.comboStep;
+        s.comboStep = (step + 1) % 3;
+        s.comboWindow = 22;
         boolean thrust = step == 2;
-        s.cd[SLASH] = (int) ((thrust ? 16 : 7) * s.cdScale);
-        ServerWorld w = (ServerWorld) p.world;
-        Vec3d look = p.getRotationVector(), flat = Vec3d.fromPolar(0, p.getYaw());
-        final double reach = thrust ? 3.6 : 2.6;
-        List<Entity> near = new ArrayList<>(w.getOtherEntities(p, p.getBoundingBox().expand(reach), e -> living(e)
-            && e.squaredDistanceTo(p) <= reach * reach && e.getPos().subtract(p.getPos()).normalize().dotProduct(look) > 0));
-        near.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(p)));
-        for (int i = 0; i < Math.min(thrust ? 3 : 2, near.size()); i++) {
-            Entity e = near.get(i);
-            hit(p, s, e, thrust ? 20 : SLASH_DMG);
-            e.addVelocity(flat.x * (thrust ? 0.9 : 0.35), thrust ? 0.3 : 0.12, flat.z * (thrust ? 0.9 : 0.35));
-            e.velocityModified = true;
-            w.spawnParticles(net.minecraft.particle.ParticleTypes.CRIT, e.getX(), e.getBodyY(0.6), e.getZ(), 14, 0.3, 0.4, 0.3, 0.25);
-            w.spawnParticles(net.minecraft.particle.ParticleTypes.SMOKE, e.getX(), e.getBodyY(0.5), e.getZ(), 8, 0.3, 0.4, 0.3, 0.05);
+        s.cooldowns[CD_SLASH] = Math.round((thrust ? 17 : 7) * s.cooldownScale);
+        ServerWorld world = (ServerWorld) p.world;
+        Vec3d look = p.getRotationVector().normalize();
+        double reach = thrust ? 3.2 : 2.6;
+        List<Entity> targets = new ArrayList<>(world.getOtherEntities(p,
+                p.getBoundingBox().expand(reach), e -> isLiving(e)
+                        && e.squaredDistanceTo(p) <= reach * reach
+                        && e.getBoundingBox().getCenter().subtract(p.getEyePos()).normalize().dotProduct(look) > 0.15));
+        targets.sort(Comparator.comparingDouble(e -> e.squaredDistanceTo(p)));
+        int maxTargets = thrust ? 3 : 2;
+        for (int i = 0; i < Math.min(maxTargets, targets.size()); i++) {
+            Entity target = targets.get(i);
+            damage(p, s, target, thrust ? 16f : MELEE_DAMAGE);
+            Vec3d push = Vec3d.fromPolar(0, p.getYaw()).multiply(thrust ? 0.75 : 0.35);
+            target.addVelocity(push.x, thrust ? 0.28 : 0.12, push.z);
+            target.velocityModified = true;
+            world.spawnParticles(net.minecraft.particle.ParticleTypes.CRIT,
+                    target.getX(), target.getBodyY(0.55), target.getZ(), 12, 0.25, 0.35, 0.25, 0.18);
+            world.spawnParticles(net.minecraft.particle.ParticleTypes.SMOKE,
+                    target.getX(), target.getBodyY(0.5), target.getZ(), 8, 0.25, 0.3, 0.25, 0.03);
         }
-        if (thrust) { p.setVelocity(flat.x * 0.4, 0.05, flat.z * 0.4); p.velocityModified = true; }
+        PacketByteBuf fx = packet(9);
+        write(fx, p.getEyePos().add(look.multiply(0.8)));
+        write(fx, look);
+        fx.writeInt(p.getId());
+        fx.writeInt(step);
+        send(world, p.getPos(), fx, 96);
+        pose(p, 3 + step, thrust ? 10 : 7);
         p.swingHand(Hand.MAIN_HAND, true);
-        PacketByteBuf buf = pk(9);
-        write(buf, p.getEyePos().add(0, -0.5, 0));
-        write(buf, look);
-        buf.writeInt(p.getId());
-        buf.writeInt(step);
-        send(w, p.getPos(), buf, 96);
-        pose(p, 3 + step, thrust ? 9 : 6);
-        sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, thrust ? 0.6f : 0.9f + step * 0.2f);
-        if (!near.isEmpty()) sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_CRIT, 0.8f);
+        sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, thrust ? 1.25f : 0.9f + step * 0.15f);
+        if (!targets.isEmpty()) sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_CRIT, 0.85f);
     }
 
-    // ---------------------------------------------------------------- orbs
-
-    private static boolean launchOrb(ServerPlayerEntity p, S s) {
+    private static boolean launchOrb(ServerPlayerEntity p, State s) {
         Vec3d eye = p.getEyePos(), look = p.getRotationVector();
-        Orb best = null;
-        double bestDot = 0.85;
-        for (Orb o : s.orbs) {
-            if (o.launched) continue;
-            Vec3d rel = o.pos.subtract(eye);
-            double dist = rel.length();
-            if (dist < 0.3 || dist > 6) continue;
-            double dot = rel.normalize().dotProduct(look);
-            if (dot > bestDot) { bestDot = dot; best = o; }
+        Orb selected = null;
+        double bestDot = 0.80;
+        for (Orb orb : s.orbs) {
+            if (orb.launched) continue;
+            Vec3d relative = orb.position.subtract(eye);
+            double distance = relative.length();
+            if (distance < 0.3 || distance > 7) continue;
+            double dot = relative.normalize().dotProduct(look);
+            if (dot > bestDot) { bestDot = dot; selected = orb; }
         }
-        if (best == null) return false;
-        best.launched = true;
-        best.dir = look;
-        best.dist = 0;
+        if (selected == null) return false;
+        selected.launched = true;
+        selected.direction = look.normalize();
+        selected.travelled = 0;
+        sound(p, SoundEvents.ENTITY_BLAZE_SHOOT, 0.7f);
         p.swingHand(Hand.MAIN_HAND, true);
-        sound(p, SoundEvents.ENTITY_BLAZE_SHOOT, 0.6f);
         return true;
     }
 
-    private static void orbsTick(ServerPlayerEntity p, S s) {
-        ServerWorld w = (ServerWorld) p.world;
-        s.touch.replaceAll((k, v) -> v - 1);
-        s.touch.values().removeIf(v -> v <= 0);
-        for (Iterator<Orb> it = s.orbs.iterator(); it.hasNext(); ) {
-            Orb o = it.next();
-            if (!p.isAlive()) { it.remove(); continue; }
-            if (!o.launched) {
-                o.angle += 0.12;
-                Vec3d c = p.getPos().add(0, 1.55, 0);
-                o.pos = c.add(Math.cos(o.angle) * 1.5, Math.sin(o.angle * 2) * 0.25, Math.sin(o.angle) * 1.5);
-                for (Entity e : w.getOtherEntities(p, new Box(o.pos, o.pos).expand(0.5), Game::living)) {
-                    if (!s.touch.containsKey(e.getId())) {
-                        s.touch.put(e.getId(), 10);
-                        hit(p, s, e, ORB_TOUCH);
+    private static void tickOrbs(ServerPlayerEntity p, State s) {
+        ServerWorld world = (ServerWorld) p.world;
+        for (Iterator<Orb> iterator = s.orbs.iterator(); iterator.hasNext();) {
+            Orb orb = iterator.next();
+            if (--orb.life <= 0) { iterator.remove(); continue; }
+            if (!orb.launched) {
+                orb.angle += 0.055;
+                Vec3d center = p.getPos().add(0, 1.45, 0);
+                orb.position = center.add(Math.cos(orb.angle) * 1.5,
+                        Math.sin(orb.angle * 1.5) * 0.18, Math.sin(orb.angle) * 1.5);
+                for (Entity entity : world.getOtherEntities(p,
+                        new Box(orb.position, orb.position).expand(0.38), Game::isLiving)) {
+                    if (!s.touchCooldown.containsKey(entity.getId())) {
+                        s.touchCooldown.put(entity.getId(), 12);
+                        damage(p, s, entity, ORB_TOUCH_DAMAGE);
                     }
                 }
-                if (--o.life <= 0) it.remove();
             } else {
-                boolean boom = false;
-                for (int i = 0; i < 5 && !boom; i++) { // 2.5 blocks per tick: 50 per second
-                    o.pos = o.pos.add(o.dir.multiply(0.5));
-                    o.dist += 0.5;
-                    BlockPos b = new BlockPos(o.pos);
-                    if (!w.getBlockState(b).getCollisionShape(w, b).isEmpty()
-                            || !w.getOtherEntities(p, new Box(o.pos, o.pos).expand(0.8), Game::living).isEmpty()
-                            || o.dist >= 50) boom = true;
-                }
-                if (boom) { explode(p, s, o.pos); it.remove(); }
-            }
-        }
-        if (!s.orbs.isEmpty() || s.orbsSent) {
-            PacketByteBuf buf = pk(5);
-            buf.writeInt(s.orbs.size());
-            for (Orb o : s.orbs) {
-                buf.writeInt(o.id);
-                write(buf, o.pos);
-                buf.writeBoolean(o.launched);
-            }
-            send(w, p.getPos(), buf, 128);
-            s.orbsSent = !s.orbs.isEmpty();
-        }
-    }
-
-    private static boolean erase(ServerPlayerEntity p, ServerWorld w, BlockPos pos) {
-        BlockState state = w.getBlockState(pos);
-        if (state.isAir() || state.getHardness(w, pos) < 0 || state.hasBlockEntity()
-                || !p.getAbilities().allowModifyWorld || !w.canPlayerModifyAt(p, pos)) return false;
-        w.setBlockState(pos, Blocks.AIR.getDefaultState(), 18);
-        return true;
-    }
-
-    /** About 7x7, but ragged and uneven like a real blast, with flying debris on the client. */
-    private static void explode(ServerPlayerEntity p, S s, Vec3d at) {
-        ServerWorld w = (ServerWorld) p.world;
-        BlockPos c = new BlockPos(at);
-        List<Integer> colors = new ArrayList<>();
-        for (int x = -5; x <= 5; x++) {
-            for (int y = -5; y <= 5; y++) {
-                for (int z = -5; z <= 5; z++) {
-                    double dist = Math.sqrt(x * x + y * y + z * z);
-                    double limit = 2.3 + RANDOM.nextDouble() * 1.9 - Math.abs(y) * 0.12;
-                    if (dist > limit) continue;
-                    BlockPos b = c.add(x, y, z);
-                    BlockState state = w.getBlockState(b);
-                    if (erase(p, w, b) && colors.size() < 30 && RANDOM.nextInt(3) == 0) {
-                        colors.add(state.getMapColor(w, b).color);
+                boolean impact = false;
+                for (int step = 0; step < 3 && !impact; step++) {
+                    orb.position = orb.position.add(orb.direction.multiply(0.83));
+                    orb.travelled += 0.83;
+                    BlockPos block = new BlockPos(orb.position);
+                    if (!world.getBlockState(block).getCollisionShape(world, block).isEmpty()) impact = true;
+                    for (Entity entity : world.getOtherEntities(p,
+                            new Box(orb.position, orb.position).expand(0.55), Game::isLiving)) {
+                        damage(p, s, entity, ORB_BLAST_DAMAGE * 0.65f);
+                        impact = true;
+                        break;
                     }
+                    if (orb.travelled >= 50) impact = true;
+                }
+                if (impact) {
+                    explodeOrb(p, s, orb.position);
+                    iterator.remove();
                 }
             }
         }
-        for (Entity e : w.getOtherEntities(p, new Box(at, at).expand(7), Game::living)) {
-            double dist = e.getPos().distanceTo(at);
-            if (dist > 7) continue;
-            hit(p, s, e, (float) (ORB_BLAST * Math.max(0.4, 1 - dist / 9)));
-            Vec3d away = e.getPos().subtract(at).normalize();
-            e.addVelocity(away.x * 1.0, 0.5, away.z * 1.0);
-            e.velocityModified = true;
+        if (!s.orbs.isEmpty() || s.orbPacketSent) {
+            PacketByteBuf buf = packet(5);
+            buf.writeInt(s.orbs.size());
+            for (Orb orb : s.orbs) {
+                buf.writeInt(orb.id);
+                write(buf, orb.position);
+                buf.writeBoolean(orb.launched);
+            }
+            send(world, p.getPos(), buf, 128);
+            s.orbPacketSent = !s.orbs.isEmpty();
         }
-        PacketByteBuf buf = pk(6);
-        write(buf, at);
-        buf.writeInt(colors.size());
-        colors.forEach(buf::writeInt);
-        send(w, at, buf, 128);
-        w.playSound(null, at.x, at.y, at.z, SoundEvents.ENTITY_GENERIC_EXPLODE, SoundCategory.PLAYERS, 1.5f, 0.7f);
     }
 
-    // ---------------------------------------------------------------- gun
-
-    /** Three coins fly out in different directions, high and a bit forward. */
-    /** F in gun mode: toss a single collectible coin, stack up to nine for charged shots. */
-    private static void toss(ServerPlayerEntity p, S s) {
-        Vec3d eye = p.getEyePos(), flat = p.getRotationVector(), right = Vec3d.fromPolar(0, p.getYaw() + 90);
-        Coin c = new Coin();
-        c.pos = eye.add(0, -0.45, 0).add(right.multiply(-0.3)).add(flat.multiply(0.45));
-        c.vel = flat.multiply(0.12).add(right.multiply((RANDOM.nextDouble() - 0.5) * 0.12))
-            .add(0, 0.45 + RANDOM.nextDouble() * 0.12, 0);
-        s.coins.add(c);
-        pose(p, 6, 8);
-        sound(p, SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.8f);
+    private static void explodeOrb(ServerPlayerEntity p, State s, Vec3d center) {
+        ServerWorld world = (ServerWorld) p.world;
+        for (Entity entity : world.getOtherEntities(p,
+                new Box(center, center).expand(4.5), Game::isLiving)) {
+            double distance = entity.getPos().distanceTo(center);
+            if (distance <= 4.5) {
+                damage(p, s, entity, ORB_BLAST_DAMAGE * (float) Math.max(0.25, 1 - distance / 5));
+                Vec3d away = entity.getPos().subtract(center).normalize();
+                entity.addVelocity(away.x * 0.8, 0.35, away.z * 0.8);
+                entity.velocityModified = true;
+            }
+        }
+        world.spawnParticles(net.minecraft.particle.ParticleTypes.LARGE_SMOKE,
+                center.x, center.y, center.z, 42, 1.2, 1.0, 1.2, 0.05);
+        world.spawnParticles(net.minecraft.particle.ParticleTypes.SOUL_FIRE_FLAME,
+                center.x, center.y, center.z, 24, 0.9, 0.8, 0.9, 0.025);
+        world.playSound(null, center.x, center.y, center.z,
+                SoundEvents.ENTITY_GENERIC_EXPLODE, SoundCategory.PLAYERS, 1.15f, 0.7f);
+        PacketByteBuf fx = packet(6);
+        write(fx, center);
+        fx.writeInt(0);
+        send(world, center, fx, 128);
     }
 
-    private static void coinsTick(ServerPlayerEntity p, S s) {
-        ServerWorld w = (ServerWorld) p.world;
-        for (Iterator<Coin> it = s.coins.iterator(); it.hasNext(); ) {
-            Coin c = it.next();
-            if (!c.landed) {
-                c.vel = c.vel.add(0, -0.03, 0).multiply(0.99);
-                c.pos = c.pos.add(c.vel);
-                BlockPos b = new BlockPos(c.pos);
-                if (!w.getBlockState(b).getCollisionShape(w, b).isEmpty()) {
-                    c.landed = true;
-                    c.vel = Vec3d.ZERO;
-                    c.pos = new Vec3d(c.pos.x, b.getY() + 1.05, c.pos.z);
+    private static void tossCoins(ServerPlayerEntity p, State s) {
+        Vec3d eye = p.getEyePos();
+        Vec3d forward = p.getRotationVector().normalize();
+        Vec3d right = Vec3d.fromPolar(0, p.getYaw() + 90);
+        for (int i = 0; i < 3; i++) {
+            Coin coin = new Coin();
+            double spread = (i - 1) * 0.16;
+            coin.position = eye.add(0, -0.15, 0).add(forward.multiply(0.55)).add(right.multiply(spread));
+            coin.velocity = forward.multiply(0.16 + i * 0.025)
+                    .add(right.multiply(spread)).add(0, 0.52 + (1 - Math.abs(i - 1) * 0.08), 0);
+            s.coins.add(coin);
+        }
+        pose(p, 6, 10);
+        sound(p, SoundEvents.ENTITY_EXPERIENCE_ORB_PICKUP, 1.5f);
+    }
+
+    private static void tickCoins(ServerPlayerEntity p, State s) {
+        ServerWorld world = (ServerWorld) p.world;
+        for (Iterator<Coin> iterator = s.coins.iterator(); iterator.hasNext();) {
+            Coin coin = iterator.next();
+            coin.age++;
+            if (!coin.landed) {
+                coin.velocity = coin.velocity.add(0, -0.025, 0).multiply(0.99);
+                coin.position = coin.position.add(coin.velocity);
+                BlockPos block = new BlockPos(coin.position);
+                if (!world.getBlockState(block).getCollisionShape(world, block).isEmpty()) {
+                    coin.landed = true;
+                    coin.velocity = Vec3d.ZERO;
+                    coin.position = new Vec3d(coin.position.x, block.getY() + 1.04, coin.position.z);
                 }
-            } else if (++c.fade > 100) it.remove(); // gone after 5 seconds
+            }
+            if (coin.age > 100) iterator.remove();
         }
-        if (!s.coins.isEmpty() || s.coinsSent) {
-            PacketByteBuf buf = pk(7);
+        if (!s.coins.isEmpty() || s.coinPacketSent) {
+            PacketByteBuf buf = packet(7);
             buf.writeInt(s.coins.size());
-            for (Coin c : s.coins) {
-                buf.writeInt(c.id);
-                write(buf, c.pos);
-                buf.writeFloat(c.landed ? 1 - c.fade / 100f : 1f);
-                buf.writeBoolean(c.landed);
+            for (Coin coin : s.coins) {
+                buf.writeInt(coin.id);
+                write(buf, coin.position);
+                buf.writeFloat(coin.landed ? Math.max(0, 1 - (coin.age - 60) / 40f) : 1f);
+                buf.writeBoolean(coin.landed);
             }
-            send(w, p.getPos(), buf, 96);
-            s.coinsSent = !s.coins.isEmpty();
+            send(world, p.getPos(), buf, 96);
+            s.coinPacketSent = !s.coins.isEmpty();
         }
     }
 
-    private static void shoot(ServerPlayerEntity p, S s) {
-        if (s.cd[SHOT] > 0) return;
-        s.cd[SHOT] = cd(s, SHOT);
-        ServerWorld w = (ServerWorld) p.world;
-        Vec3d eye = p.getEyePos(), look = p.getRotationVector();
-        int air = 0;
-        for (Coin c : s.coins) if (!c.landed) air++;
-        Coin first = null;
-        double best = 1.6;
-        for (Coin c : s.coins) {
-            if (c.landed) continue;
-            Vec3d rel = c.pos.subtract(eye);
-            double along = rel.dotProduct(look);
-            if (along < 0.5 || along > 60) continue;
-            double perp = rel.subtract(look.multiply(along)).length();
-            if (perp < best) { best = perp; first = c; }
+    private static void shoot(ServerPlayerEntity p, State s) {
+        if (s.cooldowns[CD_SHOT] > 0) return;
+        s.cooldowns[CD_SHOT] = cooldown(s, CD_SHOT);
+        ServerWorld world = (ServerWorld) p.world;
+        Vec3d eye = p.getEyePos(), look = p.getRotationVector().normalize();
+        Coin selected = null;
+        double bestDistance = 1.45;
+        int airborne = 0;
+        for (Coin coin : s.coins) {
+            if (coin.landed) continue;
+            airborne++;
+            Vec3d relative = coin.position.subtract(eye);
+            double along = relative.dotProduct(look);
+            if (along < 0.4 || along > 60) continue;
+            double perpendicular = relative.subtract(look.multiply(along)).length();
+            if (perpendicular < bestDistance) { bestDistance = perpendicular; selected = coin; }
         }
-        Vec3d muzzle = eye.add(0, -0.45, 0).add(Vec3d.fromPolar(0, p.getYaw() + 90).multiply(0.3)).add(look.multiply(0.9));
-        List<Vec3d> points = new ArrayList<>();
-        points.add(muzzle);
-        float size = 0;
-        if (first == null) { // a normal, small bullet
-            Vec3d end = p.raycast(80, 1f, false).getPos();
-            Entity target = null;
-            double nearest = eye.squaredDistanceTo(end);
-            for (Entity e : w.getOtherEntities(p, new Box(eye, end).expand(1), Game::living)) {
-                Optional<Vec3d> hitPoint = e.getBoundingBox().expand(0.2).raycast(eye, end);
-                if (hitPoint.isPresent() && eye.squaredDistanceTo(hitPoint.get()) < nearest) {
-                    nearest = eye.squaredDistanceTo(hitPoint.get());
-                    target = e;
-                    end = hitPoint.get();
-                }
+
+        Vec3d muzzle = eye.add(look.multiply(0.85)).add(Vec3d.fromPolar(0, p.getYaw() + 90).multiply(0.24));
+        List<Vec3d> beamPoints = new ArrayList<>();
+        beamPoints.add(muzzle);
+        float beamSize = 0.18f;
+
+        if (selected == null) {
+            Vec3d end = eye.add(look.multiply(45));
+            Entity target = rayTarget(p, eye, end);
+            if (target != null) {
+                end = target.getBoundingBox().getCenter();
+                damage(p, s, target, SHOT_DAMAGE);
             }
-            if (target != null) hit(p, s, target, SHOT_DMG);
-            points.add(end);
-        } else { // ricochet through all coins in the air; more coins: more bounces and a stronger bullet
-            float tier = air >= 9 ? 2.5f : air >= 6 ? 1.0f : air >= 3 ? 0.3f : 0.12f;
-            size = tier;
-            Set<Coin> used = new HashSet<>();
-            Coin cur = first;
-            Vec3d from = muzzle, dir = look;
-            int count = 0;
-            while (true) {
-                used.add(cur);
-                count++;
-                points.add(cur.pos);
-                dir = cur.pos.subtract(from).normalize();
-                cur.vel = dir.multiply(1.0).add(0, 0.15, 0); // knocked away fast, not destroyed
-                w.playSound(null, cur.pos.x, cur.pos.y, cur.pos.z, SoundEvents.BLOCK_NOTE_BLOCK_CHIME,
-                    SoundCategory.PLAYERS, 1.6f, Math.min(2f, 0.8f + 0.12f * count));
-                w.playSound(null, cur.pos.x, cur.pos.y, cur.pos.z, SoundEvents.ENTITY_FIREWORK_ROCKET_BLAST,
-                    SoundCategory.PLAYERS, 0.7f, 1.4f + 0.05f * count);
+            beamPoints.add(end);
+        } else {
+            List<Coin> chain = new ArrayList<>();
+            Coin current = selected;
+            Set<Coin> visited = new HashSet<>();
+            while (current != null && visited.add(current)) {
+                chain.add(current);
                 Coin next = null;
-                for (Coin c : s.coins) {
-                    if (c.landed || used.contains(c)) continue;
-                    if (next == null || c.pos.squaredDistanceTo(cur.pos) < next.pos.squaredDistanceTo(cur.pos)) next = c;
+                double nearest = Double.MAX_VALUE;
+                for (Coin candidate : s.coins) {
+                    if (candidate.landed || visited.contains(candidate)) continue;
+                    double distance = candidate.position.squaredDistanceTo(current.position);
+                    if (distance < nearest) { nearest = distance; next = candidate; }
                 }
-                if (next == null) break;
-                from = cur.pos;
-                cur = next;
+                current.velocity = current.position.subtract(muzzle).normalize().multiply(0.95)
+                        .add(0, 0.16, 0);
+                current = next;
             }
-            Entity target = null;
-            for (Entity e : w.getOtherEntities(p, new Box(cur.pos, cur.pos).expand(40), Game::living)) {
-                if (target == null || e.squaredDistanceTo(cur.pos) < target.squaredDistanceTo(cur.pos)) target = e;
+            int count = chain.size();
+            beamSize = count >= 9 ? 1.0f : count >= 6 ? 0.58f : 0.3f;
+            Vec3d last = muzzle;
+            for (Coin coin : chain) {
+                beamPoints.add(coin.position);
+                last = coin.position;
+                world.playSound(null, last.x, last.y, last.z,
+                        SoundEvents.BLOCK_NOTE_BLOCK_CHIME, SoundCategory.PLAYERS, 1.1f, 1.0f + count * 0.04f);
             }
+            Vec3d direction = look;
+            Entity target = nearestLiving(p, last, 32);
             Vec3d end;
             if (target != null) {
                 end = target.getBoundingBox().getCenter();
-                dir = end.subtract(cur.pos).normalize();
-                hit(p, s, target, (15 + 6 * count) * tier);
-                if (air >= 6) { // from the second charge the bullet shoves the target
-                    target.addVelocity(dir.x * 1.6 * tier, 0.4, dir.z * 1.6 * tier);
+                direction = end.subtract(last).normalize();
+                damage(p, s, target, count >= 9 ? 42f : count >= 6 ? 22f : 9f);
+                if (count >= 6) {
+                    target.addVelocity(direction.x * 0.9, 0.22, direction.z * 0.9);
                     target.velocityModified = true;
                 }
-            } else { // nobody near: it flies off in a random direction, never back at the shooter
-                double a = RANDOM.nextDouble() * Math.PI * 2;
-                dir = new Vec3d(Math.cos(a) * 0.9, RANDOM.nextDouble() * 0.6 - 0.1, Math.sin(a) * 0.9).normalize();
-                Vec3d back = p.getPos().subtract(cur.pos).normalize();
-                if (dir.dotProduct(back) > 0.3) dir = dir.multiply(-1);
-                end = cur.pos.add(dir.multiply(40));
-                for (double d = 1; d < 40; d += 0.5) {
-                    BlockPos b = new BlockPos(cur.pos.add(dir.multiply(d)));
-                    if (air < 6 && !w.getBlockState(b).getCollisionShape(w, b).isEmpty()) { end = cur.pos.add(dir.multiply(d)); break; }
-                }
+            } else {
+                double angle = RANDOM.nextDouble() * Math.PI * 2;
+                direction = new Vec3d(Math.cos(angle), RANDOM.nextDouble() * 0.3, Math.sin(angle)).normalize();
+                if (direction.dotProduct(p.getPos().subtract(last).normalize()) > 0.2) direction = direction.multiply(-1);
+                end = last.add(direction.multiply(35));
             }
-            points.add(end);
-            if (air >= 6) breakLine(p, w, cur.pos, end, air >= 9 ? 2 : 1);
+            beamPoints.add(end);
+            if (count >= 6) breakLine(p, world, last, end, count >= 9 ? 1 : 0);
         }
-        PacketByteBuf buf = pk(8);
-        buf.writeFloat(size);
-        buf.writeInt(points.size());
-        points.forEach(v -> write(buf, v));
-        send(w, p.getPos(), buf, 128);
+
+        PacketByteBuf fx = packet(8);
+        fx.writeFloat(beamSize);
+        fx.writeInt(beamPoints.size());
+        for (Vec3d point : beamPoints) write(fx, point);
+        send(world, p.getPos(), fx, 128);
+        pose(p, 1, 7);
         p.swingHand(Hand.MAIN_HAND, true);
-        pose(p, 1, 6); // recoil, then the client plays the chambering of the next round
-        sound(p, SoundEvents.ENTITY_FIREWORK_ROCKET_BLAST, 1.6f);
-        sound(p, SoundEvents.ENTITY_GENERIC_EXPLODE, 1.8f);
+        world.spawnParticles(net.minecraft.particle.ParticleTypes.FLAME,
+                muzzle.x, muzzle.y, muzzle.z, 8, 0.08, 0.08, 0.08, 0.02);
+        sound(p, SoundEvents.ENTITY_FIREWORK_ROCKET_BLAST, 1.1f);
     }
 
-    /** The strong bullet breaks blocks along its path. */
-    private static void breakLine(ServerPlayerEntity p, ServerWorld w, Vec3d from, Vec3d to, int radius) {
-        Vec3d dir = to.subtract(from);
-        double length = dir.length();
-        if (length < 0.1) return;
-        dir = dir.multiply(1 / length);
-        int removed = 0;
-        for (double d = 0; d <= length && removed < 90; d += 0.6) {
-            BlockPos c = new BlockPos(from.add(dir.multiply(d)));
-            for (int x = -radius + 1; x < radius; x++) {
-                for (int y = -radius + 1; y < radius; y++) {
-                    for (int z = -radius + 1; z < radius; z++) if (erase(p, w, c.add(x, y, z))) removed++;
-                }
+    private static Entity rayTarget(ServerPlayerEntity p, Vec3d from, Vec3d to) {
+        ServerWorld world = (ServerWorld) p.world;
+        Entity best = null;
+        double bestDistance = from.squaredDistanceTo(to);
+        for (Entity entity : world.getOtherEntities(p, new Box(from, to).expand(0.8), Game::isLiving)) {
+            Optional<Vec3d> hit = entity.getBoundingBox().expand(0.18).raycast(from, to);
+            if (hit.isPresent()) {
+                double distance = from.squaredDistanceTo(hit.get());
+                if (distance < bestDistance) { bestDistance = distance; best = entity; }
             }
+        }
+        return best;
+    }
+
+    private static Entity nearestLiving(ServerPlayerEntity p, Vec3d from, double radius) {
+        Entity best = null;
+        double bestDistance = radius * radius;
+        for (Entity entity : p.world.getOtherEntities(p,
+                new Box(from, from).expand(radius), Game::isLiving)) {
+            double distance = entity.squaredDistanceTo(from);
+            if (distance < bestDistance) { bestDistance = distance; best = entity; }
+        }
+        return best;
+    }
+
+    private static void breakLine(ServerPlayerEntity p, ServerWorld world, Vec3d from, Vec3d to, int radius) {
+        Vec3d delta = to.subtract(from);
+        double length = delta.length();
+        if (length < 0.1) return;
+        Vec3d direction = delta.normalize();
+        int removed = 0;
+        for (double distance = 0; distance < length && removed < 45; distance += 0.8) {
+            BlockPos center = new BlockPos(from.add(direction.multiply(distance)));
+            for (int x = -radius; x <= radius && removed < 45; x++)
+                for (int y = -radius; y <= radius && removed < 45; y++)
+                    for (int z = -radius; z <= radius && removed < 45; z++)
+                        if (erase(p, world, center.add(x, y, z))) removed++;
         }
     }
 
-    private static void pose(ServerPlayerEntity p, int type, int dur) {
-        PacketByteBuf buf = pk(10);
+    private static boolean erase(ServerPlayerEntity p, ServerWorld world, BlockPos pos) {
+        BlockState block = world.getBlockState(pos);
+        if (block.isAir() || block.getHardness(world, pos) < 0 || block.hasBlockEntity()
+                || !p.getAbilities().allowModifyWorld || !world.canPlayerModifyAt(p, pos)) return false;
+        return world.setBlockState(pos, Blocks.AIR.getDefaultState(), 18);
+    }
+
+    private static void damage(ServerPlayerEntity p, State s, Entity target, float amount) {
+        if (target == p || !target.isAlive()) return;
+        target.timeUntilRegen = 0;
+        target.damage(DamageSource.player(p), amount * s.damageScale);
+    }
+
+    private static boolean isLiving(Entity entity) {
+        return entity instanceof LivingEntity && entity.isAlive();
+    }
+
+    private static void syncFlags(ServerPlayerEntity p, State s) {
+        int flags = (s.shadowMode ? 1 : 0) | (s.shadowRun ? 2 : 0)
+                | (s.windupTicks > 0 ? 4 : 0) | (s.recoveryTicks > 0 ? 8 : 0);
+        PacketByteBuf buf = packet(0);
+        buf.writeInt(p.getId());
+        buf.writeInt(flags);
+        send((ServerWorld) p.world, p.getPos(), buf, 128);
+    }
+
+    private static void syncHud(ServerPlayerEntity p, State s) {
+        if (p.age % 4 != 0) return;
+        PacketByteBuf buf = packet(1);
+        for (int cooldown : s.cooldowns) buf.writeInt(cooldown);
+        ServerPlayNetworking.send(p, DarkKatana.FX, buf);
+    }
+
+    private static void sendLunge(ServerWorld world, Vec3d from, Vec3d direction) {
+        PacketByteBuf buf = packet(2);
+        write(buf, from);
+        write(buf, direction);
+        send(world, from, buf, 96);
+    }
+
+    private static void pose(ServerPlayerEntity p, int type, int duration) {
+        PacketByteBuf buf = packet(10);
         buf.writeInt(p.getId());
         buf.writeInt(type);
-        buf.writeInt(dur);
+        buf.writeInt(duration);
         send((ServerWorld) p.world, p.getPos(), buf, 96);
     }
 
-    /** A dramatic but bounded 10-second rift ultimate; damage/effects, no permanent terrain griefing. */
-    private static void ultimate(ServerPlayerEntity p, S s) {
-        ServerWorld w = (ServerWorld) p.world;
-        Vec3d center = p.getPos().add(p.getRotationVector().multiply(7)).add(0, 2, 0);
-        p.addStatusEffect(new StatusEffectInstance(StatusEffects.SLOWNESS, 60, 6, false, false));
-        p.addStatusEffect(new StatusEffectInstance(StatusEffects.RESISTANCE, 60, 4, false, false));
-        w.playSound(null, center.x, center.y, center.z, SoundEvents.ENTITY_WITHER_SPAWN, SoundCategory.PLAYERS, 2.0f, .55f);
-        for (int tick = 0; tick < 10; tick++) {
-            double radius = 2 + tick * 1.8;
-            for (int i = 0; i < 36; i++) {
-                double a = i * Math.PI * 2 / 36 + tick * .22;
-                Vec3d q = center.add(Math.cos(a) * radius, Math.sin(a * 2) * 1.2, Math.sin(a) * radius);
-                w.spawnParticles(ParticleTypes.PORTAL, q.x, q.y, q.z, 2, .08, .08, .08, .02);
-                w.spawnParticles(ParticleTypes.SOUL_FIRE_FLAME, q.x, q.y, q.z, 1, 0, 0, 0, .01);
-            }
-        }
-        for (Entity e : w.getOtherEntities(p, new Box(center, center).expand(24), Game::living)) {
-            if (e instanceof LivingEntity le && le != p) {
-                double distance = e.getPos().distanceTo(center);
-                hit(p, s, e, (float) (85 * Math.max(.25, 1 - distance / 30)));
-                Vec3d pull = center.subtract(e.getPos()).normalize();
-                e.addVelocity(pull.x * 1.2, .35 + pull.y * .6, pull.z * 1.2);
-                e.velocityModified = true;
-                le.addStatusEffect(new StatusEffectInstance(StatusEffects.BLINDNESS, 50, 0, false, true));
-            }
-        }
-        w.spawnParticles(ParticleTypes.EXPLOSION, center.x, center.y, center.z, 1, 0, 0, 0, 0);
-        w.spawnParticles(ParticleTypes.FLASH, center.x, center.y, center.z, 1, 0, 0, 0, 0);
-        w.spawnParticles(ParticleTypes.SOUL_FIRE_FLAME, center.x, center.y, center.z, 180, 8, 5, 8, .12);
-        sound(p, SoundEvents.ENTITY_GENERIC_EXPLODE, .65f);
+    private static void message(ServerPlayerEntity p, String value) {
+        p.sendMessage(new LiteralText(value), true);
     }
 
-    // ---------------------------------------------------------------- helpers
-
-    private static void say(ServerPlayerEntity p, String text) {
-        p.sendMessage(new LiteralText(text), true);
+    private static void sound(ServerPlayerEntity p, SoundEvent event, float pitch) {
+        p.world.playSound(null, p.getX(), p.getY(), p.getZ(), event,
+                SoundCategory.PLAYERS, 1f, pitch);
     }
 
-    private static void sound(ServerPlayerEntity p, SoundEvent e, float pitch) {
-        p.world.playSound(null, p.getX(), p.getY(), p.getZ(), e, SoundCategory.PLAYERS, 1f, pitch);
-    }
-
-    private static PacketByteBuf pk(int type) {
+    private static PacketByteBuf packet(int type) {
         PacketByteBuf buf = PacketByteBufs.create();
         buf.writeInt(type);
         return buf;
     }
 
-    private static void write(PacketByteBuf buf, Vec3d v) {
-        buf.writeDouble(v.x);
-        buf.writeDouble(v.y);
-        buf.writeDouble(v.z);
+    private static void write(PacketByteBuf buf, Vec3d vector) {
+        buf.writeDouble(vector.x);
+        buf.writeDouble(vector.y);
+        buf.writeDouble(vector.z);
     }
 
-    private static void send(ServerWorld w, Vec3d at, PacketByteBuf buf, double range) {
-        for (ServerPlayerEntity p : PlayerLookup.around(w, at, range)) {
-            ServerPlayNetworking.send(p, DarkKatana.FX, PacketByteBufs.copy(buf));
+    private static void send(ServerWorld world, Vec3d position, PacketByteBuf buffer, double range) {
+        for (ServerPlayerEntity viewer : PlayerLookup.around(world, position, range)) {
+            ServerPlayNetworking.send(viewer, DarkKatana.FX, PacketByteBufs.copy(buffer));
         }
+    }
+
+    private static double clamp(double value, double minimum, double maximum) {
+        return Math.max(minimum, Math.min(maximum, value));
     }
 }
