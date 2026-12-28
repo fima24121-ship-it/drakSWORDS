@@ -50,6 +50,20 @@ public abstract class PoseMixin {
             }
             return;
         }
+        if (type == 7 || (flags & 4) != 0) { // dedicated F-skill wind-up: crouched, katana pulled back
+            rightArm.pitch = 1.35f;
+            rightArm.yaw = 0.45f;
+            leftArm.pitch = -0.9f;
+            leftArm.yaw = 0.7f;
+            head.pitch = 0.3f;
+            return;
+        }
+        if (type == 8 || (flags & 8) != 0) { // finishing pose: blade held forward after the dash
+            rightArm.pitch = -1.45f;
+            rightArm.yaw = 0.05f;
+            leftArm.pitch = 0.25f;
+            return;
+        }
         if (type >= 3 && type <= 5) { // combo: left cut, right cut, then a thrust
             int step = type - 3;
             if (step < 2) {
@@ -66,20 +80,6 @@ public abstract class PoseMixin {
                 leftArm.pitch = -1.4f;
                 leftArm.yaw = 0.5f;
             }
-            return;
-        }
-        if ((flags & 4) != 0) { // wind-up: crouched, katana pulled back
-            rightArm.pitch = 1.35f;
-            rightArm.yaw = 0.45f;
-            leftArm.pitch = -0.9f;
-            leftArm.yaw = 0.7f;
-            head.pitch = 0.3f;
-            return;
-        }
-        if ((flags & 8) != 0) { // just cut: the katana held out in front
-            rightArm.pitch = -1.45f;
-            rightArm.yaw = 0.05f;
-            leftArm.pitch = 0.25f;
             return;
         }
         boolean run = (flags & 2) != 0 || p.isSprinting() || limbDistance > 0.75f;
