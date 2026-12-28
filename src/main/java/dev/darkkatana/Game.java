@@ -7,6 +7,7 @@ import net.minecraft.block.BlockState;
 import net.minecraft.block.Blocks;
 import net.minecraft.entity.Entity;
 import net.minecraft.entity.LivingEntity;
+import net.minecraft.entity.player.PlayerEntity;
 import net.minecraft.entity.attribute.EntityAttributeInstance;
 import net.minecraft.entity.attribute.EntityAttributeModifier;
 import net.minecraft.entity.attribute.EntityAttributes;
@@ -656,7 +657,7 @@ final class Game {
         ServerWorld world = (ServerWorld) p.world;
         Entity best = null;
         double bestDistance = from.squaredDistanceTo(to);
-        for (Entity entity : world.getOtherEntities(p, new Box(from, to).expand(0.8), Game::isLiving)) {
+        for (Entity entity : world.getOtherEntities(p, new Box(from, to).expand(0.8), Game::isMobTarget)) {
             Optional<Vec3d> hit = entity.getBoundingBox().expand(0.18).raycast(from, to);
             if (hit.isPresent()) {
                 double distance = from.squaredDistanceTo(hit.get());
@@ -670,7 +671,7 @@ final class Game {
         Entity best = null;
         double bestDistance = radius * radius;
         for (Entity entity : p.world.getOtherEntities(p,
-                new Box(from, from).expand(radius), Game::isLiving)) {
+                new Box(from, from).expand(radius), Game::isMobTarget)) {
             double distance = entity.squaredDistanceTo(from);
             if (distance < bestDistance) { bestDistance = distance; best = entity; }
         }
@@ -707,6 +708,11 @@ final class Game {
 
     private static boolean isLiving(Entity entity) {
         return entity instanceof LivingEntity && entity.isAlive();
+    }
+
+    /** Gun fire and coin ricochets are PvE-only: never acquire another player. */
+    private static boolean isMobTarget(Entity entity) {
+        return entity instanceof LivingEntity && !(entity instanceof PlayerEntity) && entity.isAlive();
     }
 
     private static void syncFlags(ServerPlayerEntity p, State s) {
