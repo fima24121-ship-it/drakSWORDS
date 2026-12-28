@@ -17,6 +17,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(BipedEntityModel.class)
 public abstract class PoseMixin {
     @Shadow @Final public ModelPart head;
+    @Shadow @Final public ModelPart body;
     @Shadow @Final public ModelPart rightArm;
     @Shadow @Final public ModelPart leftArm;
     @Shadow @Final public ModelPart rightLeg;
@@ -31,6 +32,9 @@ public abstract class PoseMixin {
         float pr = po == null ? 0 : po[1];
         float pi = (float) Math.PI;
         if (!Fx.katanaMode(p)) { // shooting from the hip
+            body.pitch = 0;
+            body.yaw = 0;
+            body.roll = 0;
             rightArm.pitch = -1.25f;
             rightArm.yaw = -0.12f;
             rightArm.roll = 0;
@@ -51,6 +55,9 @@ public abstract class PoseMixin {
             return;
         }
         if (type == 7 || (flags & 4) != 0) { // dedicated F-skill wind-up: crouched, katana pulled back
+            body.pitch = 0.24f;
+            rightLeg.pitch = -0.35f;
+            leftLeg.pitch = -0.35f;
             rightArm.pitch = 1.35f;
             rightArm.yaw = 0.45f;
             leftArm.pitch = -0.9f;
@@ -59,6 +66,9 @@ public abstract class PoseMixin {
             return;
         }
         if (type == 8 || (flags & 8) != 0) { // finishing pose: blade held forward after the dash
+            body.pitch = -0.18f;
+            rightLeg.pitch = 0.15f;
+            leftLeg.pitch = -0.1f;
             rightArm.pitch = -1.45f;
             rightArm.yaw = 0.05f;
             leftArm.pitch = 0.25f;
@@ -69,12 +79,19 @@ public abstract class PoseMixin {
             if (step < 2) {
                 float dir = step == 0 ? 1 : -1;
                 float yaw = dir * (1.1f - 2.2f * pr);
+                body.yaw = yaw * 0.18f;
+                body.pitch = 0.12f;
+                rightLeg.pitch = MathHelper.sin(pr * pi) * 0.12f;
+                leftLeg.pitch = -MathHelper.sin(pr * pi) * 0.12f;
                 rightArm.pitch = -1.35f;
                 rightArm.yaw = yaw;
                 leftArm.pitch = -1.25f;
                 leftArm.yaw = yaw * 0.5f + 0.5f;
             } else {
                 float s = MathHelper.sin(pr * pi);
+                body.pitch = -0.16f;
+                rightLeg.pitch = 0.2f;
+                leftLeg.pitch = -0.1f;
                 rightArm.pitch = -1.5f - 0.25f * s;
                 rightArm.yaw = 0;
                 leftArm.pitch = -1.4f;
@@ -84,6 +101,8 @@ public abstract class PoseMixin {
         }
         boolean run = (flags & 2) != 0 || p.isSprinting() || limbDistance > 0.75f;
         if (run) { // turned sideways (see the renderer), arms swinging in turn, knees high
+            body.pitch = 0.12f;
+            body.roll = 0.08f;
             float swing = MathHelper.sin(limbAngle * 0.66f);
             rightArm.pitch = 0.75f + swing * 0.85f;
             leftArm.pitch = 0.75f - swing * 0.85f;
@@ -100,6 +119,7 @@ public abstract class PoseMixin {
         }
         boolean shadowIdle = (flags & 1) != 0 && limbDistance < 0.05f;
         if (shadowIdle) { // shadow mode, standing: head and katana low, trembling
+            body.pitch = 0.1f;
             float shake = MathHelper.sin(age * 2.3f) * 0.035f;
             rightArm.pitch = 0.12f + shake;
             rightArm.roll = 0.08f;
@@ -109,6 +129,7 @@ public abstract class PoseMixin {
             return;
         }
         // the ready stance: both hands on the katana, blade forward
+        body.pitch = -0.04f;
         rightArm.pitch = -0.95f;
         rightArm.yaw = -0.2f;
         rightArm.roll = 0;
