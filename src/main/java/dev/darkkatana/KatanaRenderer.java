@@ -71,7 +71,7 @@ public final class KatanaRenderer {
         root.getChild("barrel").visible = !katana;
         matrices.push();
         matrices.translate(0.5, 0.5 - 3 / 16.0, 0.5);
-        matrices.scale(1, -1, -1);
+        matrices.scale(0.62f, -0.62f, -0.62f);
         VertexConsumer vc = consumers.getBuffer(RenderLayer.getEntityCutout(TEXTURE));
         root.render(matrices, vc, light, OverlayTexture.DEFAULT_UV);
         matrices.pop();
