@@ -92,8 +92,7 @@ public class DarkKatanaClient implements ClientModInitializer {
             line(client, matrices, x, y, kat ? "F  Рывок" : "F  Монеты " + Fx.cd[3] + "/3", Fx.cd[kat ? 0 : 2]);
             if (kat) {
                 line(client, matrices, x, y + 12, "X  Шары", Fx.cd[1]);
-                client.textRenderer.drawWithShadow(matrices, "G  Теневой siphon", x, y + 36, 0xFF6666);
-                client.textRenderer.drawWithShadow(matrices, "X  Удерживать 3.5с: Разлом", x, y + 48, 0xAAAAAA);
+                client.textRenderer.drawWithShadow(matrices, "G  Рывок тени", x, y + 36, 0xFF6666);
                 client.textRenderer.drawWithShadow(matrices, "Z  Тень: " + ((flags & 1) != 0 ? "ВКЛ" : "выкл"), x, y + 24,
                     (flags & 1) != 0 ? 0x66FF88 : 0xAAAAAA);
             }
