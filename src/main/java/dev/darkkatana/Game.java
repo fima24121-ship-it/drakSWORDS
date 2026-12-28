@@ -41,7 +41,7 @@ final class Game {
     private static final int SHADOW = 0, SKILL = 1, ORBS = 2, TOGGLE = 3, PRIMARY = 4, INPUT = 5;
     private static final int GUN_F = 6, ULTIMATE = 7;
     private static final int CD_SLASH = 0, CD_ORBS = 1, CD_COINS = 2, CD_SHOT = 3;
-    private static final int[] BASE_CD = {7, 240, 100, 20};
+    private static final int[] BASE_CD = {7, 240, 6, 20};
     private static final float MELEE_DAMAGE = 11f, DASH_DAMAGE = 18f, SHOT_DAMAGE = 5f;
     private static final float ORB_TOUCH_DAMAGE = 3f, ORB_BLAST_DAMAGE = 24f;
     private static final UUID SHADOW_SPEED = UUID.fromString("5b1f0c3e-2a77-4f43-9d7e-61c0a1f6b9d2");
@@ -114,7 +114,6 @@ final class Game {
             case INPUT -> updateMovementInput(s, argument);
             case GUN_F -> {
                 if (katana) useShadowBurst(player, s);
-                else tossCoins(player, s);
             }
             case ULTIMATE -> useUltimate(player, s, katana);
             default -> { }
@@ -543,11 +542,12 @@ final class Game {
                 BlockPos block = new BlockPos(coin.position);
                 if (!world.getBlockState(block).getCollisionShape(world, block).isEmpty()) {
                     coin.landed = true;
+                    coin.age = 0;
                     coin.velocity = Vec3d.ZERO;
                     coin.position = new Vec3d(coin.position.x, block.getY() + 1.04, coin.position.z);
                 }
             }
-            if (coin.age > 100) iterator.remove();
+            if (coin.landed ? coin.age > 100 : coin.age > 200) iterator.remove();
         }
         if (!s.coins.isEmpty() || s.coinPacketSent) {
             PacketByteBuf buf = packet(7);
@@ -607,8 +607,6 @@ final class Game {
                     double distance = candidate.position.squaredDistanceTo(current.position);
                     if (distance < nearest) { nearest = distance; next = candidate; }
                 }
-                current.velocity = current.position.subtract(muzzle).normalize().multiply(0.95)
-                        .add(0, 0.16, 0);
                 current = next;
             }
             int count = chain.size();
@@ -636,6 +634,15 @@ final class Game {
                 direction = new Vec3d(Math.cos(angle), RANDOM.nextDouble() * 0.3, Math.sin(angle)).normalize();
                 if (direction.dotProduct(p.getPos().subtract(last).normalize()) > 0.2) direction = direction.multiply(-1);
                 end = last.add(direction.multiply(35));
+            }
+            // Coins ricochet in sequence instead of all drifting away from the muzzle.
+            for (int i = 0; i < chain.size(); i++) {
+                Vec3d destination = i + 1 < chain.size() ? chain.get(i + 1).position : end;
+                Coin coin = chain.get(i);
+                Vec3d travel = destination.subtract(coin.position).normalize();
+                coin.velocity = travel.multiply(1.15).add(0, 0.08, 0);
+                coin.landed = false;
+                coin.age = 0;
             }
             beamPoints.add(end);
             if (count >= 6) breakLine(p, world, last, end, count >= 9 ? 1 : 0);
