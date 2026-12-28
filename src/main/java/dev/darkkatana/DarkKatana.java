@@ -24,7 +24,7 @@ public class DarkKatana implements ModInitializer {
 
     /** The item starts in gun mode; right click switches. */
     public static boolean katanaMode(ItemStack stack) {
-        return stack.hasNbt() && stack.getNbt().getBoolean("katana");
+        return !stack.hasNbt() || !stack.getNbt().contains("katana") || stack.getNbt().getBoolean("katana");
     }
 
     @Override
