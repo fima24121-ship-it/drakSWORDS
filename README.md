@@ -1,34 +1,11 @@
-# Katana of Darkness — Fabric 1.18.2
+Katana of Darkness — clean rewrite
 
-Обновлённая исходная папка мода, основанная на переданном `dark-katana-v2` ZIP. Архитектуру и существующие механики сохранены; внесены правки последнего промта и добавлен GitHub Actions workflow.
+Target: Minecraft 1.18.2, Fabric, Java 17.
 
-## Что уже есть в базе
-- 3D-модель катаны с цепочкой/подвеской и отдельным режимом оружия.
-- Режим катаны: комбо-слэши, рывок-слэш, энергетические сферы.
-- Режим монетного пистолета, монеты, выстрел с рикошетами/пробиванием.
-- Теневой бег, клоны, анимация рук/оружия, визуальные эффекты и HUD.
-- Esc → «Сила катаны»: множители урона и cooldown, сохраняются в config.
+This is a fresh architecture on a separate rewrite branch; the existing main branch is preserved. Combat state and cooldowns are server-authoritative. The design brief requires the blade to be held upright, with the cannon assembly behind the blade (not attached to its cutting edge), and distinct run / firing / idle poses. The nine visual references must be reattached for exact matching because they are not available in the current working context.
 
-## Обновления в этой сборке
-- Монеты: запас до 9, бросок одной монеты на F, пополнение по одной; уровни выстрела на 3 / 6 / 9 монет с растущей силой и визуальным размером.
-- G в режиме катаны: теневой siphon по противникам в радиусе 30 блоков, Wither/душевные частицы и лечение владельца.
-- Удержание X 3,5 секунды: запускает «Разлом» с чёрными/световыми частицами, притяжением, уроном и короткой слепотой по целям.
-- HUD расширен, чтобы показать новые клавиши.
+Foundation controls: right-click switches weapon mode; Z starts 10-second shadow run; F performs a forward slash dash; R builds a coin charge; left-click performs melee combo or fires; G triggers siphon; hold X for 3.5 seconds to trigger the rift ultimate.
 
-## Управление
-- ПКМ: переключение катана / монетный режим.
-- Z: включить/выключить теневой режим катаны.
-- F: рывок-слэш в режиме катаны / бросить монету в режиме пистолета.
-- X: сферы; удерживать 3,5 сек для Разлома.
-- G: теневой siphon (катана).
-- ЛКМ: комбо-удар / выстрел; выстрел усиливается при наличии 3, 6 или 9 монет в воздухе.
-- WASD во время теневого режима: бег/рывок.
+This first clean commit is a foundation, not a feature-complete release. Advanced animation, custom 3D renderer and textures, true coin/projectile entities, block-safe dash collision, polished VFX choreography, full cutscene/freeze protocol, and in-game balancing/testing remain to be implemented and verified.
 
-## Сборка
-- Minecraft 1.18.2, Fabric, Java 17.
-- В GitHub загрузить содержимое архива целиком, включая `.github/workflows/build.yml`.
-- Actions → последняя сборка → Artifacts → `katana-of-darkness-jar`.
-- Положить итоговый `.jar` в `mods` вместе с Fabric API для 1.18.2.
-
-## Важно
-Код в этом архиве не был проверен запуском в Minecraft. Проверь сборку в GitHub Actions; если она завершится ошибкой, приложи лог сборки. Разлом и эффекты могут нагружать сервер при большом числе целей.
+GitHub Actions runs gradle clean build --no-daemon on Java 17 and uploads the JAR artifact. A successful CI compile does not replace in-game multiplayer testing.

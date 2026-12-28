@@ -1,4 +1,10 @@
-{ "schemaVersion": 1, "id": "darkkatana", "version": "${version}", "name": "Katana of Darkness", "environment": "*",
-  "entrypoints": { "main": ["dev.darkkatana.DarkKatana"], "client": ["dev.darkkatana.DarkKatanaClient"] },
-  "mixins": ["darkkatana.mixins.json"],
-  "depends": { "fabricloader": ">=0.14.0", "fabric": "*", "minecraft": "1.18.2", "java": ">=17" } }
+{
+  "schemaVersion": 1,
+  "id": "darkkatana",
+  "version": "${version}",
+  "name": "Katana of Darkness",
+  "description": "A shadow-forged katana and coin-cannon combat mod.",
+  "environment": "*",
+  "entrypoints": { "main": ["dev.katanaofdarkness.KatanaOfDarkness"], "client": ["dev.katanaofdarkness.client.KatanaClient"] },
+  "depends": { "fabricloader": ">=0.14.0", "fabric": "*", "minecraft": "1.18.2", "java": ">=17" }
+}
