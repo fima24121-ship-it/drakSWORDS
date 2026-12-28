@@ -9,7 +9,6 @@ import net.fabricmc.fabric.api.client.rendering.v1.WorldRenderEvents;
 import net.fabricmc.fabric.api.networking.v1.PacketByteBufs;
 import net.minecraft.client.MinecraftClient;
 import net.minecraft.client.gui.DrawableHelper;
-import net.minecraft.client.option.Perspective;
 import net.minecraft.client.util.InputUtil;
 import net.minecraft.network.PacketByteBuf;
 import org.lwjgl.glfw.GLFW;
@@ -18,8 +17,7 @@ public class DarkKatanaClient implements ClientModInitializer {
     // Fixed keys, read directly so they never clash with other bindings.
     private static final int[] KEYS = {GLFW.GLFW_KEY_Z, GLFW.GLFW_KEY_F, GLFW.GLFW_KEY_X};
     private final boolean[] down = new boolean[3];
-    private boolean useDown, attackDown, wasHolding, sentBits, gDown, ultimateSent;
-    private int xHoldTicks;
+    private boolean useDown, attackDown, sentBits, gDown;
     private int held;
 
     @Override
@@ -40,11 +38,6 @@ public class DarkKatanaClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             Fx.tick(client);
             boolean holding = client.player != null && Fx.holding(client.player);
-            if (holding && !wasHolding) client.options.setPerspective(Perspective.THIRD_PERSON_BACK);
-            if (!holding && wasHolding && client.options.getPerspective() != Perspective.FIRST_PERSON) {
-                client.options.setPerspective(Perspective.FIRST_PERSON);
-            }
-            wasHolding = holding;
             if (!holding || client.currentScreen != null) {
                 held = 0;
                 return;
@@ -54,11 +47,6 @@ public class DarkKatanaClient implements ClientModInitializer {
                 if (now && !down[i]) send(i == 0 ? 0 : i == 1 ? 1 : 2, 0);
                 down[i] = now;
             }
-            boolean xNow = InputUtil.isKeyPressed(client.getWindow().getHandle(), GLFW.GLFW_KEY_X);
-            if (xNow) {
-                xHoldTicks++;
-                if (xHoldTicks >= 70 && !ultimateSent) { send(7, 0); ultimateSent = true; }
-            } else { xHoldTicks = 0; ultimateSent = false; }
             boolean gNow = InputUtil.isKeyPressed(client.getWindow().getHandle(), GLFW.GLFW_KEY_G);
             if (gNow && !gDown) send(6, 0);
             gDown = gNow;
@@ -84,15 +72,24 @@ public class DarkKatanaClient implements ClientModInitializer {
             MinecraftClient client = MinecraftClient.getInstance();
             if (client.player == null || !Fx.holding(client.player) || client.options.hudHidden) return;
             int w = client.getWindow().getScaledWidth(), h = client.getWindow().getScaledHeight();
-            DrawableHelper.fill(matrices, w / 2 - 2, h / 2 - 2, w / 2 + 2, h / 2 + 2, 0xA0000000); // a dot, not a cross
-            DrawableHelper.fill(matrices, w / 2 - 1, h / 2 - 1, w / 2 + 1, h / 2 + 1, 0xFFFFFFFF);
             boolean kat = Fx.katanaMode(client.player);
+            if (kat) {
+                DrawableHelper.fill(matrices, w / 2 - 2, h / 2 - 2, w / 2 + 2, h / 2 + 2, 0xA0000000);
+                DrawableHelper.fill(matrices, w / 2 - 1, h / 2 - 1, w / 2 + 1, h / 2 + 1, 0xFFFFFFFF);
+            } else {
+                int cx = w / 2, cy = h / 2;
+                DrawableHelper.fill(matrices, cx - 8, cy, cx - 3, cy + 1, 0xFFFFFFFF);
+                DrawableHelper.fill(matrices, cx + 3, cy, cx + 8, cy + 1, 0xFFFFFFFF);
+                DrawableHelper.fill(matrices, cx, cy - 8, cx + 1, cy - 3, 0xFFFFFFFF);
+                DrawableHelper.fill(matrices, cx, cy + 3, cx + 1, cy + 8, 0xFFFFFFFF);
+                DrawableHelper.fill(matrices, cx - 1, cy - 1, cx + 2, cy + 2, 0xFFFFD060);
+            }
             int flags = Fx.flags(client.player);
             int x = w - 150, y = h - (kat ? 82 : 50);
             DrawableHelper.fill(matrices, x - 4, y - 14, w - 3, h - 4, 0xB0100010);
             DrawableHelper.fill(matrices, x - 4, y - 14, w - 3, y - 13, 0xFFB0B0C0);
             client.textRenderer.drawWithShadow(matrices, kat ? "КАТАНА" : "ПУШКА", x, y - 11, 0xDDDDE8);
-            line(client, matrices, x, y, kat ? "F  Рывок" : "F  Монеты " + Fx.cd[3] + "/9", Fx.cd[kat ? 0 : 2]);
+            line(client, matrices, x, y, kat ? "F  Рывок" : "F  Монеты " + Fx.cd[3] + "/3", Fx.cd[kat ? 0 : 2]);
             if (kat) {
                 line(client, matrices, x, y + 12, "X  Шары", Fx.cd[1]);
                 client.textRenderer.drawWithShadow(matrices, "G  Теневой siphon", x, y + 36, 0xFF6666);
