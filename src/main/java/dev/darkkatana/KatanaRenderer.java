@@ -14,7 +14,6 @@ import net.minecraft.util.Identifier;
 public final class KatanaRenderer {
     private static final Identifier TEXTURE = new Identifier("darkkatana", "textures/entity/katana.png");
     private static ModelPart root;
-    private static final ModelPart[] links = new ModelPart[5];
 
     private static void build() {
         ModelData data = new ModelData();
@@ -62,19 +61,7 @@ public final class KatanaRenderer {
             .uv(32, 0).cuboid(-0.3f, -28.0f, -6.7f, 0.6f, 1.4f, 0.6f)
             .uv(32, 16).cuboid(-1.1f, -24.0f, -6.0f, 2.2f, 1.0f, 2.2f);
         r.addChild("barrel", barrel, ModelTransform.NONE);
-        ModelPartData prev = r.addChild("chain", ModelPartBuilder.create(), ModelTransform.pivot(0, 0.9f, 0));
-        for (int i = 0; i < 5; i++) {
-            prev = prev.addChild("l" + i, ModelPartBuilder.create().uv(0, 16).cuboid(-0.45f, 0, -0.45f, 0.9f, 1.4f, 0.9f),
-                ModelTransform.pivot(0, i == 0 ? 0 : 1.2f, 0));
-        }
-        // a dark steel diamond at the end of the chain
-        prev.addChild("diamond", ModelPartBuilder.create().uv(16, 16).cuboid(-1, -1, -1, 2, 2, 2),
-            ModelTransform.of(0, 3.2f, 0, 0.785f, 0, 0.785f));
-        prev.addChild("diamond2", ModelPartBuilder.create().uv(0, 16).cuboid(-0.7f, -0.7f, -0.7f, 1.4f, 1.4f, 1.4f),
-            ModelTransform.of(0, 3.2f, 0, 0, 0.785f, 0.785f));
         root = TexturedModelData.of(data, 64, 64).createModel();
-        ModelPart part = root.getChild("chain");
-        for (int i = 0; i < 5; i++) { part = part.getChild("l" + i); links[i] = part; }
     }
 
     public static void render(ItemStack stack, ModelTransformation.Mode mode, MatrixStack matrices,
@@ -82,11 +69,6 @@ public final class KatanaRenderer {
         if (root == null) build();
         boolean katana = DarkKatana.katanaMode(stack);
         root.getChild("barrel").visible = !katana;
-        float t = (System.currentTimeMillis() % 100000) / 1000f;
-        for (int i = 0; i < 5; i++) { // each link follows the one above it
-            links[i].roll = Fx.chain * 0.55f + (float) Math.sin(t * 2.2 + i) * 0.05f;
-            links[i].pitch = Fx.chain * 0.3f + (float) Math.cos(t * 1.7 + i) * 0.04f;
-        }
         matrices.push();
         matrices.translate(0.5, 0.5 - 3 / 16.0, 0.5);
         matrices.scale(1, -1, -1);
