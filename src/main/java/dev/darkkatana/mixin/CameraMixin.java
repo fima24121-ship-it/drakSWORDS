@@ -19,7 +19,7 @@ public abstract class CameraMixin {
     @Inject(method = "update", at = @At("TAIL"))
     private void dk$update(BlockView area, Entity focused, boolean third, boolean inverse, float dt, CallbackInfo ci) {
         if (!third || !(focused instanceof PlayerEntity p) || !Fx.holding(p)) return;
-        if ((Fx.flags(p) & 2) != 0) moveBy(2.2, 0, 0);   // centred, close
-        else moveBy(1.8, 0.1, -0.8);                      // close, over the shoulder
+        if ((Fx.flags(p) & 2) != 0) moveBy(0.0, 0.0, 0.85); // centred and moved closer during shadow sprint
+        else moveBy(0.65, 0.05, 0.55);                    // subtle over-the-shoulder offset, closer to the player
     }
 }
