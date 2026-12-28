@@ -150,7 +150,7 @@ final class Game {
             if (s.windupTicks > 0 || s.cooldowns[CD_SLASH] > 0) return;
             s.windupTicks = 20;
             s.cooldowns[CD_SLASH] = Math.round(42 * s.cooldownScale);
-            pose(p, 3, 20);
+            pose(p, 7, 20);
             sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, 0.7f);
         } else {
             if (s.cooldowns[CD_COINS] > 0 || s.coinCharges <= 0) return;
@@ -393,7 +393,7 @@ final class Game {
         write(fx, from.add(0, 1, 0));
         write(fx, to.add(direction.multiply(1.5)).add(0, 1, 0));
         send(world, from, fx, 96);
-        pose(p, 5, 12);
+        pose(p, 8, 12);
         sound(p, SoundEvents.ENTITY_PLAYER_ATTACK_SWEEP, 1.25f);
         world.spawnParticles(net.minecraft.particle.ParticleTypes.SWEEP_ATTACK,
                 to.x, to.y + 1, to.z, 4, 0.4, 0.5, 0.4, 0);
