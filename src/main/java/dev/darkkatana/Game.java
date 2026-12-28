@@ -229,6 +229,8 @@ final class Game {
                 s.shadowMode = false;
                 s.windupTicks = 0;
                 restoreShadowRun(player, s, false);
+                clearTransient(player, s);
+                syncFlags(player, s);
                 continue;
             }
 
@@ -246,6 +248,25 @@ final class Game {
             tickCoins(player, s);
             syncFlags(player, s);
             syncHud(player, s);
+        }
+    }
+
+    /** Remove client-side ability visuals when the weapon is no longer held. */
+    private static void clearTransient(ServerPlayerEntity p, State s) {
+        ServerWorld world = (ServerWorld) p.world;
+        if (!s.orbs.isEmpty() || s.orbPacketSent) {
+            s.orbs.clear();
+            PacketByteBuf buf = packet(5);
+            buf.writeInt(0);
+            send(world, p.getPos(), buf, 128);
+            s.orbPacketSent = false;
+        }
+        if (!s.coins.isEmpty() || s.coinPacketSent) {
+            s.coins.clear();
+            PacketByteBuf buf = packet(7);
+            buf.writeInt(0);
+            send(world, p.getPos(), buf, 96);
+            s.coinPacketSent = false;
         }
     }
 
