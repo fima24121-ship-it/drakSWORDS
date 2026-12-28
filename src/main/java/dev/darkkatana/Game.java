@@ -156,7 +156,7 @@ final class Game {
             if (s.cooldowns[CD_COINS] > 0 || s.coinCharges <= 0) return;
             s.coinCharges--;
             s.cooldowns[CD_COINS] = cooldown(s, CD_COINS);
-            tossCoinTriple(p, s);
+            tossCoins(p, s);
         }
     }
 
