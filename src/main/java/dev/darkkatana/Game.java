@@ -523,8 +523,8 @@ final class Game {
             Coin coin = new Coin();
             double spread = (i - 1) * 0.16;
             coin.position = eye.add(0, -0.15, 0).add(forward.multiply(0.55)).add(right.multiply(spread));
-            coin.velocity = forward.multiply(0.16 + i * 0.025)
-                    .add(right.multiply(spread)).add(0, 0.52 + (1 - Math.abs(i - 1) * 0.08), 0);
+            coin.velocity = forward.multiply(0.24 + i * 0.03)
+                    .add(right.multiply(spread)).add(0, 0.38 + (1 - Math.abs(i - 1) * 0.08) * 0.12, 0);
             s.coins.add(coin);
         }
         pose(p, 6, 10);
