@@ -24,9 +24,6 @@ public final class Fx {
     public static final Map<Integer, Integer> FLAGS = new HashMap<>();
     static final int[] cd = new int[4];
     public static boolean ghosting;
-    public static float chain;
-    static float chainVel;
-    private static double lastSpeed;
 
     private static class Ghost { int owner, life = 6; Vec3d pos; float yaw; }
     private static class OrbC { Vec3d pos; boolean launched; int stale; final LinkedList<Vec3d> trail = new LinkedList<>(); }
@@ -196,12 +193,6 @@ public final class Fx {
             ARCS.clear(); LUNGES.clear(); BLASTS.clear(); FLASHES.clear(); RINGS.clear(); CASINGS.clear(); POSES.clear();
             return;
         }
-        // the dangling chain: a spring driven by how fast the player accelerates
-        double speed = Math.hypot(mc.player.getX() - mc.player.prevX, mc.player.getZ() - mc.player.prevZ);
-        chainVel += -0.12f * chain - 0.06f * chainVel - (float) (speed - lastSpeed) * 3f + (float) (speed * 0.05);
-        chain += chainVel;
-        lastSpeed = speed;
-
         List<Map.Entry<Integer, Pose>> finished = new ArrayList<>();
         for (Map.Entry<Integer, Pose> e : POSES.entrySet()) if (--e.getValue().ticks <= 0) finished.add(e);
         for (Map.Entry<Integer, Pose> e : finished) {
