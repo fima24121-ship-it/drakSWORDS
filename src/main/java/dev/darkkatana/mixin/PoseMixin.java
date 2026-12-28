@@ -60,8 +60,9 @@ public abstract class PoseMixin {
             leftLeg.pitch = -0.35f;
             rightArm.pitch = 1.35f;
             rightArm.yaw = 0.45f;
-            leftArm.pitch = -0.9f;
-            leftArm.yaw = 0.7f;
+            leftArm.pitch = -0.2f;
+            leftArm.yaw = -0.2f;
+            leftArm.roll = -0.08f;
             head.pitch = 0.3f;
             return;
         }
@@ -72,6 +73,8 @@ public abstract class PoseMixin {
             rightArm.pitch = -1.45f;
             rightArm.yaw = 0.05f;
             leftArm.pitch = 0.25f;
+            leftArm.yaw = -0.3f;
+            leftArm.roll = -0.12f;
             return;
         }
         if (type >= 3 && type <= 5) { // combo: left cut, right cut, then a thrust
@@ -85,8 +88,9 @@ public abstract class PoseMixin {
                 leftLeg.pitch = -MathHelper.sin(pr * pi) * 0.12f;
                 rightArm.pitch = -1.35f;
                 rightArm.yaw = yaw;
-                leftArm.pitch = -1.25f;
-                leftArm.yaw = yaw * 0.5f + 0.5f;
+                leftArm.pitch = 0.2f - 0.25f * MathHelper.sin(pr * pi);
+                leftArm.yaw = -0.2f - 0.15f * dir;
+                leftArm.roll = -0.15f * dir;
             } else {
                 float s = MathHelper.sin(pr * pi);
                 body.pitch = -0.16f;
@@ -94,8 +98,9 @@ public abstract class PoseMixin {
                 leftLeg.pitch = -0.1f;
                 rightArm.pitch = -1.5f - 0.25f * s;
                 rightArm.yaw = 0;
-                leftArm.pitch = -1.4f;
-                leftArm.yaw = 0.5f;
+                leftArm.pitch = -0.15f;
+                leftArm.yaw = -0.2f;
+                leftArm.roll = -0.1f;
             }
             return;
         }
@@ -128,14 +133,14 @@ public abstract class PoseMixin {
             head.pitch = 0.6f;
             return;
         }
-        // the ready stance: both hands on the katana, blade forward
+        // one-handed ready stance: right hand presents the katana, left arm stays relaxed for balance
         body.pitch = -0.04f;
-        rightArm.pitch = -0.95f;
-        rightArm.yaw = -0.2f;
+        rightArm.pitch = -1.05f;
+        rightArm.yaw = -0.15f;
         rightArm.roll = 0;
-        leftArm.pitch = -1.0f;
-        leftArm.yaw = 0.55f;
-        leftArm.roll = 0;
+        leftArm.pitch = 0.15f;
+        leftArm.yaw = -0.25f;
+        leftArm.roll = -0.12f;
         if (limbDistance > 0.05f) { // slow, proud walk
             rightLeg.pitch = MathHelper.cos(limbAngle * 0.45f) * 1.1f * limbDistance;
             leftLeg.pitch = -MathHelper.cos(limbAngle * 0.45f) * 1.1f * limbDistance;
